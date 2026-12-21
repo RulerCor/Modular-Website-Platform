@@ -93,3 +93,9 @@ The optional [robotics portal](apps/portal/README.md#english) adds season archiv
 ### Build and operate
 
 `pnpm build` compiles the services. `pnpm start` runs the configured API. Host `apps/web/dist` separately. Production needs HTTPS, PostgreSQL and a durable revocation log. A new standalone installation also needs GitHub OAuth, a separate OIDC provider and two administrators from distinct identity providers. See the [API guide](apps/api/README.md#english) and the [command table](#构建与验证). Browser tests use Edge on Windows and Chrome elsewhere unless `BROWSER_CHANNEL` selects another installed channel.
+
+## 许可证 · License
+
+RulerCor 有权授权的原创内容采用 [MITNC 1.0](LICENSE)，限非商业用途。第三方内容保留各自的许可证。
+
+Original material owned by RulerCor is available under [MITNC 1.0](LICENSE) for non-commercial use. Third-party material retains its own terms.
