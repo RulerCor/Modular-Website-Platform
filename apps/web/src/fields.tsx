@@ -293,6 +293,7 @@ export function Fields({
   isNew,
   documentId,
   contributor = false,
+  disabled = false,
 }: {
   data: Draft;
   change: (next: Draft) => void;
@@ -300,6 +301,7 @@ export function Fields({
   isNew: boolean;
   documentId?: string;
   contributor?: boolean;
+  disabled?: boolean;
 }) {
   const k = d.kind,
     doc = !!d.blocks,
@@ -546,6 +548,7 @@ export function Fields({
                   <>
                     <RichTextEditor
                       value={b.content || []}
+                      disabled={disabled}
                       onChange={(content) => update({ content })}
                       docs={richLinks}
                       features={site.features}

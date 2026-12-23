@@ -177,11 +177,18 @@ test('standalone proxy serves anonymous metadata and discovery from the released
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
 
-  const alias = await proxy.get('/posts/article-old');
-  assert.equal(alias.status, 301);
-  assert.equal(alias.headers.get('location'), siteOrigin + '/posts/article-live');
+  const trailing = await proxy.get('/posts/article-live/?utm_source=proxy');
+  assert.equal(trailing.status, 200);
+  assert.equal(trailing.headers.get('x-robots-tag'), null);
+  assert.match(await trailing.text(), /rel="canonical" href="https:\/\/example\.test\/posts\/article-live"/);
+  for (const path of ['/posts/article-old', '/posts/article-old/']) {
+    const alias = await proxy.get(path);
+    assert.equal(alias.status, 301);
+    assert.equal(alias.headers.get('location'), siteOrigin + '/posts/article-live');
+  }
   for (const path of [
     '/accounts',
+    '/studio/',
     '/resources?team=1',
     '/search?q=something',
     '/p/unreleased',

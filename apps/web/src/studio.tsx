@@ -228,6 +228,7 @@ function Editor({
           isNew={!doc}
           documentId={doc?.id}
           contributor={contributionOnly(user)}
+          disabled={task.busy || !canEdit}
           change={(d) => {
             setData(d);
             info('');

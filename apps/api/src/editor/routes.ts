@@ -224,7 +224,7 @@ export function editorRoutes(api: Api, ctx: Context) {
           tx,
           ctx,
           a,
-          draft.parse({ kind: 'post', targetPageId: page.id, blocks: [{ type: 'text' }], ...req.body }),
+          draft.parse({ kind: 'post', targetPageId: page.id, blocks: [{ type: 'rich-text' }], ...req.body }),
         );
       }),
   );

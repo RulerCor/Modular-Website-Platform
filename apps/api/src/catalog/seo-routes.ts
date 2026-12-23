@@ -54,7 +54,8 @@ export function seoRoutes(
     '/_website/*',
     hidden,
     async (req, reply) => {
-      const path = '/' + req.params['*'];
+      // Match the browser router: /posts/article/ and /posts/article are the same page.
+      const path = ('/' + req.params['*']).replace(/\/+$/, '') || '/';
       const team = path === '/resources' && Object.hasOwn(req.query, 'team');
       const shell = (status: number) => reply.code(status).type('text/html; charset=utf-8').send(html);
       if (privateShell.has(path) || (team && ctx.config.features.resources)) return shell(200);

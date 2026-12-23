@@ -30,11 +30,13 @@ export function RichTextEditor({
   onChange,
   docs,
   features,
+  disabled = false,
 }: {
   value: DraftRichText;
   onChange: (next: DraftRichText) => void;
   docs: LinkDoc[];
   features: Record<string, boolean>;
+  disabled?: boolean;
 }) {
   const id = useId();
   const editor = useRef<HTMLDivElement>(null);
@@ -97,7 +99,7 @@ export function RichTextEditor({
     browser?.addRange(safe);
   }
   function sync() {
-    if (composing.current) return;
+    if (disabled || composing.current) return;
     const el = editor.current!;
     let content: DraftRichText | undefined;
     try {
@@ -365,9 +367,10 @@ export function RichTextEditor({
       <div
         ref={editor}
         className="rich-prose rich-input"
-        contentEditable
+        contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
+        aria-disabled={disabled}
         aria-multiline="true"
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-help`}

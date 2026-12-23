@@ -80,8 +80,23 @@ test(
     await page.getByLabel('链接目标').selectOption('posts');
     await page.getByRole('button', { name: '应用链接', exact: true }).click();
     await editor.getByRole('link', { name: 'A quotation', exact: true }).waitFor();
-    await page.getByRole('button', { name: '保存草稿', exact: true }).click();
+    let releaseSave;
+    const pause = new Promise((resolve) => (releaseSave = resolve));
+    const saveRoute = '**/api/v1/editor/documents';
+    await page.route(saveRoute, async (route) => {
+      await pause;
+      await route.continue();
+    });
+    try {
+      await page.getByRole('button', { name: '保存草稿', exact: true }).click();
+      await page.getByText('处理中…', { exact: true }).waitFor();
+      assert.equal(await editor.isEditable(), false);
+    } finally {
+      releaseSave();
+    }
     await page.getByText('草稿已保存', { exact: true }).waitFor();
+    await page.unroute(saveRoute);
+    assert.equal(await editor.isEditable(), true);
     const id = new URL(page.url()).searchParams.get('id');
     const doc = await (await page.request.get(`/api/v1/editor/documents/${id}`)).json();
     const [block] = doc.data.blocks;

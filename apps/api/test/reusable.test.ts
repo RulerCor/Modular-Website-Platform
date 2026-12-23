@@ -78,3 +78,53 @@ test('合集按编辑指定的顺序展示已发布内容，撤稿自动从合�
   await h.command(page, 'withdraw', h.publisher, { reason: '导读更新' });
   assert.deepEqual(await items(), [post.id]);
 });
+
+test('限时渠道在截止瞬间停止跳转，特定渠道区块不回退为全部渠道', async (t) => {
+  const h = await start();
+  t.after(h.close);
+  const id = crypto.randomUUID();
+  const action = await h.publish({
+    kind: 'action',
+    title: '本期报名',
+    url: 'https://example.org/signup',
+    enabled: true,
+    closedText: '报名已结束',
+    startsAt: new Date(+h.ctx.now() + 1000).toISOString(),
+    endsAt: new Date(+h.ctx.now() + 2000).toISOString(),
+  });
+  await h.publish({
+    kind: 'site',
+    title: '刊物',
+    contact: 'club@example.org',
+    channels: [
+      { id, label: '报名', target: { type: 'action', id: action.id }, footer: true },
+      { id: crypto.randomUUID(), label: '联系编辑部', email: 'contact@example.org', footer: true },
+    ],
+  });
+  await h.publish({
+    kind: 'page',
+    slot: 'join',
+    title: '加入',
+    blocks: [body, { type: 'channels', channelIds: [id] }],
+  });
+  async function selected() {
+    return (await h.call('GET', '/resolve?path=/join')).blocks[1]?.channels;
+  }
+  assert.equal((await selected())[0].link.status, 'upcoming');
+  h.move(1000);
+  const open = await selected();
+  assert.equal(open.length, 1);
+  assert.equal(open[0].link.status, 'open');
+  assert.equal((await h.app.inject(open[0].link.href)).headers.location, 'https://example.org/signup');
+  h.move(1000);
+  const closed = await selected();
+  assert.equal(closed[0].link.status, 'ended');
+  assert.equal(closed[0].link.href, null);
+  assert.equal((await h.app.inject(open[0].link.href)).statusCode, 410);
+  await h.command(action, 'withdraw', h.publisher, { reason: '取消活动' });
+  assert.equal(await selected(), undefined);
+  assert.deepEqual(
+    (await h.call('GET', '/site')).site.channels.map((c: { label: string }) => c.label),
+    ['联系编辑部'],
+  );
+});

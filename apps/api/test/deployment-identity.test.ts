@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { mock, test } from 'node:test';
 import { githubIssuer, githubProvider, providers } from '../src/accounts/providers.js';
-import { addIdentity, createSession, initializeAccounts } from '../src/accounts/session.js';
+import { addAccount, addIdentity, createSession, initializeAccounts } from '../src/accounts/session.js';
 import { buildApp } from '../src/app.js';
 import { settings } from '../src/core/config.js';
 import { config, cookieOf } from './helper.js';
@@ -158,4 +158,82 @@ test('GitHub OAuth signs in distinct initial admins; existing non-GitHub session
     return createSession(tx, ctx, users[0]!, identity.id);
   });
   assert.equal((await who(`team_session=${oldSession}`)).statusCode, 401);
+});
+
+test('GitHub-only handoff counts only admins with a usable GitHub identity', async (t) => {
+  const conf = {
+    ...config(),
+    mode: 'development' as const,
+    deploymentIdentityPolicy: 'github-only' as const,
+    github,
+    owners,
+  };
+  const { app, ctx } = await buildApp(conf);
+  t.after(() => app.close());
+  const [first, backup] = await ctx.db.read((tx) =>
+    tx.query<{ id: string; user_id: string }>(
+      'SELECT id,user_id FROM identities WHERE issuer=$1 ORDER BY subject',
+      [githubIssuer],
+    ),
+  );
+  const { session, pending, legacyAdmin } = await ctx.db.write(async (tx) => ({
+    session: await createSession(tx, ctx, first!.user_id, first!.id),
+    pending: await addAccount(tx, 'Pending legacy member', ['member'], null, school.issuer, 'pending'),
+    legacyAdmin: await addAccount(
+      tx,
+      'Retained legacy admin',
+      ['admin'],
+      null,
+      school.issuer,
+      'legacy',
+      true,
+    ),
+  }));
+  const headers = { cookie: `team_session=${session}`, 'x-site-request': '1' };
+  const invite = await app.inject({
+    method: 'POST',
+    url: '/api/v1/admin/invitations',
+    headers,
+    payload: { type: 'recovery', userId: backup!.user_id },
+  });
+  assert.equal(invite.statusCode, 200);
+  const { id: invitation } = invite.json();
+  // Model an OIDC recovery request already claimed before switching the deployment policy.
+  await ctx.db.write((tx) =>
+    tx.query('UPDATE invitations SET claimed_at=$1,recovery_issuer=$2,recovery_subject=$3 WHERE id=$4', [
+      ctx.now(),
+      school.issuer,
+      'older-recovery-claim',
+      invitation,
+    ]),
+  );
+  const recovery = await app.inject({
+    method: 'POST',
+    url: `/api/v1/admin/invitations/${invitation}/confirm-recovery`,
+    headers,
+    payload: { replaceIdentityId: backup!.id, reason: 'Handoff review' },
+  });
+  assert.equal(recovery.statusCode, 409);
+  assert.equal(recovery.json().error.code, 'NO_IDENTITY');
+
+  const patch = (id: string, state: 'active' | 'disabled') =>
+    app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/accounts/${id}`,
+      headers,
+      payload: { expectedVersion: 1, state, roles: ['admin'], termEnd: null, reason: 'Handoff review' },
+    });
+  const rejected = await patch(backup!.user_id, 'disabled');
+  assert.equal(rejected.statusCode, 409);
+  assert.equal(rejected.json().error.code, 'TWO_ADMINS');
+  assert.equal((await patch(pending, 'active')).json().error.code, 'NO_IDENTITY');
+  const unchanged = await ctx.db.read((tx) =>
+    tx.required<{ version: number; state: string }>('SELECT version,state FROM users WHERE id=$1', [
+      backup!.user_id,
+    ]),
+  );
+  assert.deepEqual(unchanged, { version: 1, state: 'active' });
+
+  await ctx.db.write((tx) => addIdentity(tx, legacyAdmin, githubIssuer, '34567890'));
+  assert.equal((await patch(backup!.user_id, 'disabled')).statusCode, 200);
 });

@@ -24,6 +24,7 @@ import {
 import type { Tx } from '../core/db.js';
 import { recordDenial } from '../core/revocation.js';
 import { access, fresh } from './session.js';
+import { githubIssuer } from './providers.js';
 
 const invitation = z.discriminatedUnion('type', [
   z.strictObject({
@@ -79,6 +80,7 @@ async function invite(tx: Tx, ctx: Context, a: Actor, body: z.infer<typeof invit
   return { id, code, expiresAt };
 }
 export function adminRoutes(api: Api, ctx: Context) {
+  const requiredIssuer = ctx.config.deploymentIdentityPolicy === 'github-only' ? githubIssuer : null;
   api.post(
     '/admin/invitations',
     { schema: { ...admin, summary: '生成 72 小时单次邀请或身份恢复码', body: invitation } },
@@ -136,6 +138,12 @@ export function adminRoutes(api: Api, ctx: Context) {
           ),
         );
         requireThat(i.recovery_user !== a.id, 403, 'SELF_CHANGE', '请由另一管理员操作');
+        requireThat(
+          !requiredIssuer || i.recovery_issuer === requiredIssuer,
+          409,
+          'NO_IDENTITY',
+          '该恢复申请使用了不再可用的登录方式，请重新邀请',
+        );
         const old = req.body.replaceIdentityId;
         requireThat(
           !(await tx.one("SELECT 1 FROM identities WHERE id=$1 AND issuer='urn:ftc:portal'", [old])),
@@ -217,7 +225,10 @@ export function adminRoutes(api: Api, ctx: Context) {
         if (state === 'active') {
           ensureTerm(termEnd, ctx);
           requireThat(
-            await tx.one('SELECT 1 FROM identities WHERE user_id=$1', [id]),
+            await tx.one('SELECT 1 FROM identities WHERE user_id=$1 AND ($2::text IS NULL OR issuer=$2)', [
+              id,
+              requiredIssuer,
+            ]),
             409,
             'NO_IDENTITY',
             '此账号无可用身份，请重新邀请',
@@ -238,8 +249,10 @@ export function adminRoutes(api: Api, ctx: Context) {
         );
         if (current.roles.includes('admin') && current.state === 'active') {
           const { count } = await tx.required<{ count: number }>(
-            `SELECT COUNT(*)::int count FROM users WHERE state='active' AND roles ? 'admin' AND (term_end IS NULL OR term_end>$1)`,
-            [ctx.now()],
+            `SELECT COUNT(*)::int count FROM users u WHERE state='active' AND roles ? 'admin'
+            AND (term_end IS NULL OR term_end>$1)
+            AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM identities i WHERE i.user_id=u.id AND i.issuer=$2))`,
+            [ctx.now(), requiredIssuer],
           );
           requireThat(
             count >= 2 || (emergency && state === 'disabled' && count === 1),
