@@ -167,3 +167,84 @@ test('从空数据库建站，设置品牌、发布首页并保持可选模块�
   await page.getByText(/不支持创建此类内容/).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('站点预设只保存草稿，已上线站点可用模板新建页面', { timeout: 60000 }, async (t) => {
+  const { page, browser, baseURL, text, click, fill, errors } = await website(t, 'test', {
+    members: false,
+    resources: false,
+    seasons: false,
+  });
+  const visitor = await browser.newPage({ baseURL });
+  const auth = await page.request.post('/api/v1/auth/demo', {
+    data: { as: 'owner' },
+    headers: { 'X-Site-Request': '1' },
+  });
+  assert.equal(auth.status(), 200);
+  async function drafts() {
+    const response = await page.request.get('/api/v1/editor/documents');
+    assert.equal(response.status(), 200);
+    return response.json();
+  }
+  async function save() {
+    await page.getByRole('button', { name: '保存草稿', exact: true }).click();
+    await text('草稿已保存').waitFor();
+  }
+  async function publish() {
+    await page.getByRole('button', { name: '发布', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '确认发布' }).click();
+    await text('已发布').waitFor();
+  }
+  async function expectNoPublicHome() {
+    await visitor.goto('/');
+    await visitor.getByRole('heading', { name: '首页尚未发布', exact: true }).waitFor();
+  }
+
+  const before = (await drafts()).total;
+  await page.goto('/studio');
+  await click('站点预设');
+  await click('查看「开放资料室」预设');
+  await click('预填首页');
+  assert.equal(await page.getByLabel('页面位置').inputValue(), 'home');
+  assert.equal(await page.getByLabel('区块标题', { exact: true }).nth(1).inputValue(), '资料目录');
+  assert.equal((await drafts()).total, before);
+  await save();
+  const homeEditor = page.url();
+  const afterHome = await drafts();
+  assert.equal(afterHome.total, before + 1);
+  assert(afterHome.items.some((d) => d.kind === 'page' && d.title === '开放资料室' && !d.online));
+  await expectNoPublicHome();
+
+  await click('返回站点预设');
+  await click('预填站点设置');
+  assert.equal(await page.getByLabel('标题', { exact: true }).inputValue(), '开放资料室');
+  await fill('公共邮箱', 'contact@example.org');
+  await save();
+  const afterSettings = await drafts();
+  assert.equal(afterSettings.total, before + 2);
+  assert(afterSettings.items.some((d) => d.kind === 'site' && d.title === '开放资料室' && !d.online));
+  const site = await visitor.request.get('/api/v1/site');
+  assert.equal(site.status(), 200);
+  assert.equal((await site.json()).site, null);
+  await publish();
+  await expectNoPublicHome();
+
+  await page.goto(homeEditor);
+  await publish();
+  await visitor.reload();
+  await visitor.getByRole('heading', { name: '开放资料室', exact: true }).waitFor();
+
+  await page.goto('/studio');
+  await click('页面模板');
+  assert.equal(await page.getByRole('link', { name: '站点预设', exact: true }).count(), 0);
+  await click('使用「关于与参与」模板');
+  assert.equal(await page.getByLabel('页面位置').inputValue(), 'custom');
+  assert.equal(await page.getByLabel('标题', { exact: true }).inputValue(), '关于与参与');
+  await fill('标题', '如何参与资料室');
+  await save();
+  const afterTemplate = await drafts();
+  assert.equal(afterTemplate.total, before + 3);
+  assert(afterTemplate.items.some((d) => d.kind === 'page' && d.title === '如何参与资料室' && !d.online));
+  await visitor.reload();
+  await visitor.getByRole('heading', { name: '开放资料室', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});

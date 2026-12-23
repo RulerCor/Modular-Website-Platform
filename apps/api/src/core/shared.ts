@@ -84,12 +84,12 @@ export async function audit(
     JSON.stringify(detail),
   ]);
 }
-export const role = z.enum(['admin', 'publisher', 'editor', 'archivist', 'member']);
+export const role = z.enum(['admin', 'publisher', 'editor', 'archivist', 'member', 'contributor']);
 export type Role = z.infer<typeof role>;
 export const roles = z
   .array(role)
   .min(1)
-  .max(5)
+  .max(role.options.length)
   .refine((arr) => new Set(arr).size === arr.length, '角色不能重复');
 export interface Actor {
   id: string;

@@ -146,7 +146,10 @@ export function deskRoutes(api: Api, ctx: Context) {
   api.get(
     '/editor/templates',
     { schema: { ...edit, summary: '获取适用于本网站的草稿模板，可直接作为建稿输入' } },
-    (req) => access(ctx, req, ['editor'], async () => ({ items: recipes(ctx) })),
+    (req) =>
+      access(ctx, req, ['editor', 'contributor'], async (_tx, a) => ({
+        items: recipes(ctx).filter((item) => may(a, 'editor') || item.data.kind === 'post'),
+      })),
   );
   api.get(
     '/editor/attention',

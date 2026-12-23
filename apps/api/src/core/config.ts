@@ -20,6 +20,7 @@ const bootstrap = z.strictObject({
   subject: z.string().min(1).max(300),
   label: z.string().min(1).max(80),
 });
+const identityPolicy = z.enum(['multi-provider', 'github-only']);
 export interface Settings {
   mode: 'production' | 'demo' | 'test' | 'development';
   database: string;
@@ -30,10 +31,22 @@ export interface Settings {
   portalDatabase?: string;
   alternateOrigin?: string;
   features: { seasons: boolean; members: boolean; resources: boolean };
+  deploymentIdentityPolicy?: z.infer<typeof identityPolicy>;
   github?: { clientId: string; clientSecret: string };
   oidc: OidcConfig[];
   owners: z.infer<typeof bootstrap>[];
   ledger?: string;
+}
+export function validateGitHubBootstrap(owners: Settings['owners']) {
+  if (
+    owners.some(({ provider, subject }) => {
+      const id = Number(subject);
+      return provider !== 'github' || !Number.isSafeInteger(id) || id <= 0 || String(id) !== subject;
+    })
+  )
+    throw new Error('github-only 的 BOOTSTRAP_ADMINS 只接受已核实的 GitHub 数字账号 ID 字符串');
+  if (owners.length < 2 || new Set(owners.map(({ subject }) => subject)).size !== owners.length)
+    throw new Error('github-only 的 BOOTSTRAP_ADMINS 需要至少两个不同且不重复的 GitHub 账号 ID');
 }
 function parseJson<T>(key: string, schema: z.ZodType<T>): T {
   try {
@@ -86,9 +99,14 @@ export async function settings(demo = false): Promise<Settings> {
       oidc: [],
       owners: [],
     };
+  const policy = identityPolicy.safeParse(env.DEPLOYMENT_IDENTITY_POLICY ?? 'multi-provider');
+  if (!policy.success) throw new Error('DEPLOYMENT_IDENTITY_POLICY 只能为 multi-provider 或 github-only');
+  const deploymentIdentityPolicy = policy.data;
+  const githubOnly = deploymentIdentityPolicy === 'github-only';
   const apiOrigin = origin(env.API_ORIGIN || `http://127.0.0.1:${port}`, prod);
   const webOrigin = env.WEB_ORIGIN ? origin(env.WEB_ORIGIN, prod) : undefined;
   const portalDatabase = env.PORTAL_DATABASE ? resolve(env.PORTAL_DATABASE) : undefined;
+  if (githubOnly && portalDatabase) throw new Error('github-only 不能与 PORTAL_DATABASE 同时启用');
   const alternateOrigin =
     portalDatabase && env.PORTAL_ALTERNATE_ORIGIN ? origin(env.PORTAL_ALTERNATE_ORIGIN, prod) : undefined;
   if (portalDatabase && (!existsSync(portalDatabase) || (env.HOST && env.HOST !== '127.0.0.1')))
@@ -99,18 +117,22 @@ export async function settings(demo = false): Promise<Settings> {
     env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
       ? { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }
       : undefined;
+  if (githubOnly) {
+    if (!github?.clientId.trim() || !github.clientSecret.trim())
+      throw new Error('github-only 需要配置 GITHUB_CLIENT_ID 和 GITHUB_CLIENT_SECRET');
+    if (oidc.length) throw new Error('github-only 要求 OIDC_PROVIDERS 为空');
+    // With an existing user database, bootstrap can be omitted. Fresh databases check it again at startup.
+    if (owners.length) validateGitHubBootstrap(owners);
+  }
   if (
     new Set(oidc.map((x) => x.id)).size !== oidc.length ||
     new Set(oidc.map((x) => x.issuer)).size !== oidc.length
   )
     throw new Error('OIDC 名称与签发者必须唯一');
-  if (
-    prod &&
-    ((!portalDatabase && (!github || !oidc.length)) ||
-      !/^postgres(ql)?:\/\//.test(env.DATABASE_URL || '') ||
-      !env.REVOCATION_LOG)
-  )
-    throw new Error('正式环境需配置 PostgreSQL、GitHub、独立 OIDC 及撤销记录路径');
+  if (prod && (!/^postgres(ql)?:\/\//.test(env.DATABASE_URL || '') || !env.REVOCATION_LOG))
+    throw new Error('正式环境需配置 PostgreSQL 及撤销记录路径');
+  if (prod && !githubOnly && !portalDatabase && (!github || !oidc.length))
+    throw new Error('正式环境的独立多源登录需配置 GitHub 及独立 OIDC');
   const database = env.DATABASE_URL || resolve('.data/site');
   if (!/^postgres(ql)?:\/\//.test(database) && database !== 'memory://')
     await mkdir(database, { recursive: true });
@@ -124,6 +146,7 @@ export async function settings(demo = false): Promise<Settings> {
     features,
     portalDatabase,
     alternateOrigin,
+    deploymentIdentityPolicy,
     github,
     oidc,
     owners,

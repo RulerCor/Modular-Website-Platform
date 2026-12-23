@@ -20,6 +20,15 @@ import Accounts from './accounts';
 import { Links, Notice, Pager } from './shell';
 import { blank, Fields, useDirty, useTask, type Draft, type ListItem } from './fields';
 import { Archive, MediaLibrary } from './library';
+import {
+  canUsePageTemplates,
+  draftStarter,
+  StarterLibrary,
+  StarterLinks,
+  type DraftStarter,
+} from './presets';
+import { SiteChecks } from './site-checks';
+import { ChannelsView, type ChannelView } from './reusable';
 import './studio.css';
 const states: Record<string, string> = {
   draft: '草稿',
@@ -35,11 +44,13 @@ const base = '/editor/documents';
 type Doc = ListItem & { version: number; draft: number | null; feedback?: string; data: Draft };
 type Preview = {
   version: number;
-  preview: Content & { header?: Menu[]; footer?: Menu[] };
+  preview: Content & { header?: Menu[]; footer?: Menu[]; channels?: ChannelView[] };
   errors: { message: string }[];
   affected: { title: string }[];
 };
 type Props = { site: Site; user: Account };
+const fullDesk = (user: Account) => user.roles.some((r) => r === 'editor' || r === 'publisher');
+const contributionOnly = (user: Account) => user.roles.includes('contributor') && !fullDesk(user);
 function History({ id, restore }: { id: string; restore?: (rev: number) => void }) {
   const { value, error } = useApi<Page<{ rev: number; title: string; saved_at: string }>>(
     base + '/' + id + '/history?limit=50',
@@ -63,9 +74,15 @@ function History({ id, restore }: { id: string; restore?: (rev: number) => void 
     </details>
   );
 }
-function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } & Props) {
+function Editor({
+  site,
+  user,
+  initial,
+  kind,
+  starter,
+}: { initial?: Doc; kind: string; starter?: DraftStarter } & Props) {
   const [doc, setDoc] = useState(initial),
-    [original] = useState(() => initial?.data || blank(kind)),
+    [original] = useState(() => initial?.data ?? starter?.draft() ?? blank(kind)),
     [data, setData] = useState(original),
     [msg, info] = useState(''),
     [preview, show] = useState<Preview>();
@@ -73,7 +90,10 @@ function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } &
   const publisher = user.roles.includes('publisher'),
     dirty = data !== (doc?.data || original);
   useDirty(dirty);
-  const canEdit = !['site', 'menu', 'action', 'category'].includes(kind) || publisher;
+  const canEdit =
+    kind === 'page'
+      ? canUsePageTemplates(user)
+      : !['site', 'menu', 'action', 'category'].includes(kind) || publisher;
   const endpoint = base + '/' + doc?.id;
   function saved(d: Doc) {
     if (!doc) history.replaceState(null, '', web('/studio?id=' + d.id));
@@ -179,6 +199,12 @@ function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } &
           </a>
         )}
       </div>
+      {starter && (
+        <p>
+          {!doc && <>「{starter.label}」已填入表单，保存前可自由修改。 </>}
+          <a href={web(starter.back)}>{starter.backLabel}</a>
+        </p>
+      )}
       {doc?.feedback && <p>审核意见：{doc.feedback}</p>}
       {doc?.online &&
         doc.data.blocks?.some((b) => b.type === 'posts' && !b.hidden && b.mode === 'assigned') && (
@@ -200,6 +226,8 @@ function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } &
           data={data}
           site={site}
           isNew={!doc}
+          documentId={doc?.id}
+          contributor={contributionOnly(user)}
           change={(d) => {
             setData(d);
             info('');
@@ -269,6 +297,12 @@ function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } &
             <div className="stack">
               <Links links={[...preview.preview.header, ...(preview.preview.footer || [])]} />
             </div>
+          ) : kind === 'site' && preview.preview.channels ? (
+            <section>
+              <h2>{preview.preview.title}</h2>
+              <p>{preview.preview.summary}</p>
+              <ChannelsView channels={preview.preview.channels} />
+            </section>
           ) : (
             <Article site={site} content={preview.preview} preview />
           )}
@@ -278,9 +312,10 @@ function Editor({ site, user, initial, kind }: { initial?: Doc; kind: string } &
   );
 }
 function newDocumentKinds({ site, user }: Props) {
+  if (contributionOnly(user)) return ['post'];
   return [
     'post',
-    'page',
+    ...(canUsePageTemplates(user) ? ['page'] : []),
     ...(site.features.resources ? ['resource'] : []),
     ...(site.features.seasons ? ['season'] : []),
     ...(user.roles.includes('publisher') ? ['menu', 'site', 'category', 'action'] : []),
@@ -295,6 +330,7 @@ function Desk({ site, user }: Props) {
   return (
     <>
       <h1>内容工作台</h1>
+      {contributionOnly(user) && <p>这里仅显示你的文章。送审后由编辑复核、补充素材或发布。</p>}
       <div className="row">
         {kinds
           .filter(
@@ -306,6 +342,7 @@ function Desk({ site, user }: Props) {
               ＋ {labels[k]}
             </a>
           ))}
+        <StarterLinks site={site} user={user} />
       </div>
       <form className="row filters">
         <input
@@ -358,20 +395,24 @@ function Desk({ site, user }: Props) {
 }
 export default function Studio(props: Props) {
   const id = query.get('id'),
-    kind = query.get('new');
+    kind = query.get('new'),
+    library = query.get('starter');
   const doc = useApi<Doc>(id && path === '/studio' ? base + '/' + id : null);
+  const starter = !id && kind ? draftStarter(query, kind, props.site, props.user) : undefined;
   return (
     <div className="work">
       <div className="row">
         <a href={web('/')}>
           <ArrowLeft /> {workspace ? '工作区首页' : '官网'}
         </a>
-        {props.user.roles.some((r) => ['editor', 'publisher'].includes(r)) && (
+        {fullDesk(props.user) && (
           <>
             <a href={web('/studio')}>全部稿件</a>
             <a href={web('/studio?media=1')}>素材库</a>
           </>
         )}
+        {contributionOnly(props.user) && <a href={web('/studio')}>我的稿件</a>}
+        {props.user.roles.includes('publisher') && <a href={web('/studio?checks=1')}>上线检查</a>}
         {props.site.features.members && props.user.roles.includes('archivist') && (
           <a href={web('/archive')}>成员档案</a>
         )}
@@ -382,15 +423,31 @@ export default function Studio(props: Props) {
       ) : path === '/archive' ? (
         <Archive />
       ) : query.has('media') ? (
-        <MediaLibrary publisher={props.user.roles.includes('publisher')} features={props.site.features} />
+        fullDesk(props.user) ? (
+          <MediaLibrary publisher={props.user.roles.includes('publisher')} features={props.site.features} />
+        ) : (
+          <p role="alert">当前账号无法打开素材库。</p>
+        )
+      ) : query.has('checks') ? (
+        props.user.roles.includes('publisher') ? (
+          <SiteChecks documentHref={(docId) => web('/studio?id=' + docId)} />
+        ) : (
+          <p role="alert">上线检查仅对发布员开放。</p>
+        )
       ) : id && !doc.value ? (
         <Notice error={doc.error} />
       ) : !id && kind && !newDocumentKinds(props).includes(kind) ? (
         <p role="alert">
           当前站点或账号不支持创建此类内容。<a href={web('/studio')}>返回内容工作台</a>
         </p>
+      ) : starter === null ? (
+        <p role="alert">
+          当前站点或账号无法使用此预设或模板。<a href={web('/studio')}>返回内容工作台</a>
+        </p>
       ) : doc.value || kind ? (
-        <Editor {...props} initial={doc.value} kind={doc.value?.kind || kind!} />
+        <Editor {...props} initial={doc.value} kind={doc.value?.kind || kind!} starter={starter} />
+      ) : library !== null ? (
+        <StarterLibrary {...props} view={library} preset={query.get('preset')} />
       ) : (
         <Desk {...props} />
       )}

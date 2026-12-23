@@ -194,7 +194,7 @@ export function AccountPanel({ user, site }: { user?: Account; site: Site }) {
       {user && (
         <>
           <strong>{user.label}</strong>
-          {user.roles.some((x) => ['publisher', 'editor'].includes(x)) && (
+          {user.roles.some((x) => ['publisher', 'editor', 'contributor'].includes(x)) && (
             <a className="btn ink" href={web('/studio')}>
               内容工作台 <ArrowRight />
             </a>

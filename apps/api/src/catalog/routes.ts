@@ -17,6 +17,7 @@ import {
 } from '../core/shared.js';
 import { catalog, actionState, entries, type Catalog } from './snapshot.js';
 import { card, detail, matchesProfile, site, textMatches } from './view.js';
+import { launchChecks } from './launch-checks.js';
 
 const pub = { tags: ['公开内容'] };
 const qry = { ...pagination, q: search };
@@ -66,12 +67,17 @@ function resources(c: Catalog, q: z.infer<typeof teamFilters>) {
     },
   };
 }
+/** Old paths only resolve if their document is still in the caller's published catalog. */
+export async function publishedAtPath(tx: Tx, c: Catalog, path: string) {
+  const record = await tx.one<{ doc_id: string }>('SELECT doc_id FROM paths WHERE path=$1', [path]);
+  return record ? c.entries.get(record.doc_id) : undefined;
+}
+
 export function publicRoutes(api: Api, ctx: Context) {
   const read = <T>(fn: (c: Catalog) => T) => ctx.db.read(async (tx) => fn(await catalog(tx, ctx, 'public')));
   async function byPath(tx: Tx, path: string, team: boolean) {
-    const record = found(await tx.one<{ doc_id: string }>('SELECT doc_id FROM paths WHERE path=$1', [path]));
     const c = await catalog(tx, ctx, team ? 'team' : 'public'),
-      entry = found(c.entries.get(record.doc_id));
+      entry = found(await publishedAtPath(tx, c, path));
     requireThat(!team || entry.data.kind === 'resource', 404, 'NOT_FOUND', '资料不存在');
     return { to: entry.path !== path ? entry.path : null, content: detail(c, entry) };
   }
@@ -98,6 +104,10 @@ export function publicRoutes(api: Api, ctx: Context) {
         frozen: c.control.frozen,
       })),
     );
+  // This is an internal workbench projection, not part of the stable API contract.
+  api.get('/editor/launch-checks', { schema: { hide: true } }, (req) =>
+    access(ctx, req, ['editor'], async (tx) => launchChecks(await catalog(tx, ctx, 'public'))),
+  );
   api.get('/site', { schema: { ...pub, summary: '线上站点配置、导航、模块与本季' } }, async () =>
     read((c) => ({ ...site(c), features: ctx.config.features })),
   );

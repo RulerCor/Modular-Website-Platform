@@ -2,6 +2,9 @@ import { useDecision } from './decision';
 import { useEffect, useState } from 'react';
 import { ArrowUp, ArrowDown, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { api, labels, type Page, type Site, type Reference } from './api';
+import { RichTextEditor } from './RichTextEditor';
+import type { DraftRichText } from './rich-text';
+import { ChannelEditor, ReferenceOrder, type ChannelDraft } from './reusable';
 export type ListItem = {
   id: string;
   kind: string;
@@ -18,11 +21,20 @@ type Section = {
   type: string;
   heading?: string;
   body?: string;
+  content?: DraftRichText;
+  ids?: string[];
+  channelIds?: string[];
   hidden?: boolean;
   buttons?: Button[];
   links?: Button[];
   mode?: string;
-  image?: { assetId: string };
+  image?: {
+    assetId: string;
+    alt?: string;
+    caption?: string;
+    decorative?: boolean;
+    focus?: { x: number; y: number };
+  };
   limit?: number;
 };
 export type Draft = {
@@ -40,6 +52,7 @@ export type Draft = {
   tags?: string[];
   coverId?: string;
   logoId?: string;
+  channels?: ChannelDraft[];
   [field: string]: unknown;
 };
 export type Asset = {
@@ -59,7 +72,7 @@ function blockId() {
 export function blank(kind: string): Draft {
   const base = { kind, title: '' };
   if (['page', 'post', 'season'].includes(kind))
-    return { ...base, blocks: [{ id: blockId(), type: 'text', body: '' }] };
+    return { ...base, blocks: [{ id: blockId(), type: 'rich-text', content: [] }] };
   if (kind === 'resource') return { ...base, visibility: 'team' };
   return base;
 }
@@ -278,20 +291,25 @@ export function Fields({
   change,
   site,
   isNew,
+  documentId,
+  contributor = false,
 }: {
   data: Draft;
   change: (next: Draft) => void;
   site: Site;
   isNew: boolean;
+  documentId?: string;
+  contributor?: boolean;
 }) {
   const k = d.kind,
     doc = !!d.blocks,
     assets = useOptions<Asset>(
-      doc || k === 'resource' || k === 'site' ? '/editor/assets?status=approved' : null,
+      !contributor && (doc || k === 'resource' || k === 'site') ? '/editor/assets?status=approved' : null,
     ),
-    docs = useOptions<ListItem>(k === 'menu' || doc || k === 'resource' ? '/editor/documents?' : null).filter(
-      (a) => a.online,
-    );
+    resources = useOptions<Reference>(!contributor && doc && site.features.resources ? '/resources?' : null),
+    docs = useOptions<ListItem>(
+      k === 'menu' || k === 'site' || doc || k === 'resource' ? '/editor/documents?' : null,
+    ).filter((a) => a.online);
   const set = (patch: Partial<Draft>) => change({ ...d, ...patch });
   const field = (name: string, label: string, type = 'text') => (
     <label>
@@ -316,25 +334,27 @@ export function Fields({
       </select>
     </label>
   );
-  const asset = (scope: string, title: string, id: string | undefined, select: (id: string) => void) => (
-    <label>
-      {title}
-      <select value={id || ''} onChange={(e) => select(e.target.value)}>
-        <option value="">不使用</option>
-        {id && !assets.some((a) => a.id === id && a.scopes.includes(scope)) && (
-          <option value={id}>原素材（待核验）</option>
-        )}
-        {assets
-          .filter((a) => a.scopes.includes(scope))
-          .map((a) => (
-            <option value={a.id} key={a.id}>
-              {a.filename}
-            </option>
-          ))}
-      </select>
-    </label>
-  );
+  const asset = (scope: string, title: string, id: string | undefined, select: (id: string) => void) =>
+    (!contributor || id) && (
+      <label>
+        {title}
+        <select value={id || ''} onChange={(e) => select(e.target.value)}>
+          <option value="">不使用</option>
+          {id && !assets.some((a) => a.id === id && a.scopes.includes(scope)) && (
+            <option value={id}>原素材（待核验）</option>
+          )}
+          {assets
+            .filter((a) => a.scopes.includes(scope))
+            .map((a) => (
+              <option value={a.id} key={a.id}>
+                {a.filename}
+              </option>
+            ))}
+        </select>
+      </label>
+    );
   const blocks = d.blocks || [];
+  const richLinks = docs.filter((doc) => doc.path || doc.kind === 'action');
   return (
     <>
       <label>
@@ -359,6 +379,16 @@ export function Fields({
             {field('contact', '公共邮箱', 'email')}
             {asset('site', '站点标志（已获许可的图片）', d.logoId, (id) => set({ logoId: id || undefined }))}
           </>
+        )}
+        {k === 'site' && (
+          <ChannelEditor
+            channels={d.channels || []}
+            change={(channels) => set({ channels })}
+            images={assets
+              .filter((item) => item.scopes.includes('site'))
+              .map((item) => ({ id: item.id, title: item.filename }))}
+            actions={docs.filter((item) => item.kind === 'action')}
+          />
         )}
         {k === 'page' && isNew && (
           <label>
@@ -512,6 +542,73 @@ export function Fields({
                     />
                   </>
                 )}
+                {b.type === 'rich-text' && (
+                  <>
+                    <RichTextEditor
+                      value={b.content || []}
+                      onChange={(content) => update({ content })}
+                      docs={richLinks}
+                      features={site.features}
+                    />
+                    {asset(k, '正文配图', b.image?.assetId, (id) =>
+                      update({ image: id ? { assetId: id } : undefined }),
+                    )}
+                    {b.image && (
+                      <>
+                        <label>
+                          图片说明
+                          <input
+                            maxLength={1000}
+                            value={b.image.caption || ''}
+                            onChange={(e) => update({ image: { ...b.image!, caption: e.target.value } })}
+                          />
+                        </label>
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={!!b.image.decorative}
+                            onChange={(e) => update({ image: { ...b.image!, decorative: e.target.checked } })}
+                          />
+                          装饰图片
+                        </label>
+                        {!b.image.decorative && (
+                          <label>
+                            图片替代文字（若留空则使用素材的说明）
+                            <input
+                              maxLength={1000}
+                              value={b.image.alt || ''}
+                              onChange={(e) => update({ image: { ...b.image!, alt: e.target.value } })}
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+                {b.type === 'collection' && (
+                  <ReferenceOrder
+                    selected={b.ids || []}
+                    change={(ids) => update({ ids })}
+                    limit={40}
+                    options={[
+                      ...docs.filter(
+                        (item) => item.id !== documentId && (item.kind === 'page' || item.kind === 'post'),
+                      ),
+                      ...resources,
+                    ]}
+                    label="添加已发布的页面、文章或公开资料"
+                  />
+                )}
+                {b.type === 'channels' && (
+                  <ReferenceOrder
+                    selected={b.channelIds || []}
+                    change={(channelIds) => update({ channelIds })}
+                    limit={12}
+                    options={(site.site?.channels || []).map((item) => ({ id: item.id, title: item.label }))}
+                    label="选择要显示的已发布渠道"
+                    empty="不指定时显示全部有效渠道"
+                  />
+                )}
                 {b.type === 'posts' && k === 'page' && (
                   <label>
                     文章来源
@@ -539,11 +636,13 @@ export function Fields({
       {doc && (
         <div className="row">
           {Object.entries({
+            'rich-text': '富文本',
             text: '图文',
             hero: '主视觉',
             posts: '文章列表',
             members: '成员',
             resources: '资料',
+            ...(!contributor ? { collection: '有序合集', channels: '公共渠道' } : {}),
           })
             .filter(([type]) => site.features[type] !== false)
             .map(([type, title]) => (

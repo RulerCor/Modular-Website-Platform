@@ -23,11 +23,16 @@ import { archiveRoutes } from './archive/routes.js';
 import { assetRoutes } from './assets/routes.js';
 import { maxUpload } from './assets/store.js';
 import { publicRoutes } from './catalog/routes.js';
+import { loadSeoSite, seoRoutes } from './catalog/seo-routes.js';
 
 export async function buildApp(
   config: Settings,
-  overrides: { now?: () => Date; providers?: Map<string, Provider> } = {},
+  overrides: { now?: () => Date; providers?: Map<string, Provider>; seoIndexPath?: string } = {},
 ) {
+  const seo = await loadSeoSite(
+    config,
+    overrides.seoIndexPath ?? (config.mode === 'test' ? undefined : process.env.SEO_WEB_INDEX),
+  );
   const db = await Database.open(config.database);
   const app = Fastify({
     logger: false,
@@ -176,6 +181,7 @@ export async function buildApp(
       },
     );
     app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
+    if (seo) seoRoutes(app, ctx, seo);
     await app.register(
       async (scope) => {
         const api = typed(scope);

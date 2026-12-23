@@ -4,12 +4,14 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { eraseMember, unlistProfile } from '../archive/privacy.js';
 import { bytes, prepareAsset, writeObjects } from '../assets/store.js';
+import { validateGitHubBootstrap, type Settings } from '../core/config.js';
 import type { Database, Row, Tx } from '../core/db.js';
 import { digest, uuid } from '../core/shared.js';
 import { revocations } from '../core/revocation.js';
 import { draft, references } from '../editor/model.js';
 import { bundle } from './bundle.js';
 import { addAccount } from '../accounts/session.js';
+import { githubIssuer } from '../accounts/providers.js';
 
 const common = ['documents', 'revisions', 'paths', 'assets'] as const;
 const full = [
@@ -17,6 +19,7 @@ const full = [
   'identities',
   'people',
   ...common,
+  'post_owners',
   'retired_paths',
   'profile_grants',
   'asset_reviews',
@@ -197,6 +200,8 @@ export async function importFrom(db: Database, dir: string, disaster?: Disaster)
   if (info.purpose !== (disaster ? 'backup' : 'export') || !!disaster !== !!info.checkpoint)
     throw new Error('不能混用灾备和内容包');
   const { tables } = info;
+  // Pre-ownership team-site-v1 backups omit this table. An explicit empty table is authoritative.
+  const legacyOwnership = !!disaster && tables.post_owners === undefined;
   return db.write(async (tx) => {
     if (
       await tx.one(
@@ -216,6 +221,7 @@ export async function importFrom(db: Database, dir: string, disaster?: Disaster)
       ]);
     }
     for (const table of disaster ? full : common) {
+      if (table === 'post_owners' && legacyOwnership) continue;
       const rows = tables[table];
       if (!rows) throw new Error(`缺少 ${table}`);
       for (const row of rows) {
@@ -251,6 +257,13 @@ export async function importFrom(db: Database, dir: string, disaster?: Disaster)
       WHERE r.rev IS NULL OR r.payload->>'kind'<>d.kind`)
     )
       throw new Error('文档和版本记录不匹配');
+    if (legacyOwnership) {
+      // Match the ownership migration: never infer a creator from a later revision or reviewer.
+      await tx.query(`INSERT INTO post_owners(doc_id, owner_id)
+        SELECT d.id, r.author_id FROM documents d
+        JOIN revisions r ON r.doc_id=d.id AND r.rev=1
+        WHERE d.kind='post' AND r.author_id IS NOT NULL`);
+    }
     for (const row of tables.assets!) {
       const id = uuid.parse(row.id),
         raw = await files.get(`${id}.bin`);
@@ -304,6 +317,7 @@ export async function addRecoveryAdmins(
   issuers: string[],
   owners: { issuer: string; subject: string; label: string }[],
   portalAdmins: string[] = [],
+  identityPolicy: Settings['deploymentIdentityPolicy'] = 'multi-provider',
 ) {
   return db.write(async (tx) => {
     const control = await tx.one<{ restore_checkpoint: string }>(
@@ -313,7 +327,16 @@ export async function addRecoveryAdmins(
     await replay(tx, ledger, control.restore_checkpoint);
     if ((await recoveryAdmins(tx, issuers, portalAdmins)) >= 2)
       throw new Error('已有两名有效管理员，请使用正常邀请流程');
-    if (
+    if (identityPolicy === 'github-only') {
+      if (!issuers.includes(githubIssuer)) throw new Error('github-only 需要已配置的 GitHub 登录来源');
+      validateGitHubBootstrap(
+        owners.map(({ issuer, subject, label }) => ({
+          provider: issuer === githubIssuer ? 'github' : '',
+          subject,
+          label,
+        })),
+      );
+    } else if (
       owners.length !== 2 ||
       new Set(owners.map((p) => p.issuer)).size !== 2 ||
       owners.some((p) => !issuers.includes(p.issuer))
@@ -330,7 +353,7 @@ export async function addRecoveryAdmins(
         [id],
       );
     }
-    return { created: 2, quarantined: true };
+    return { created: owners.length, quarantined: true };
   });
 }
 export async function acceptRecovery(

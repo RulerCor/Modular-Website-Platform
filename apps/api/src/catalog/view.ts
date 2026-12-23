@@ -1,5 +1,13 @@
 import { apiPrefix } from '../core/shared.js';
-import type { Block, Button, DraftOf, Kind, Link } from '../editor/model.js';
+import {
+  richText,
+  type Block,
+  type Button,
+  type DraftOf,
+  type Kind,
+  type Link,
+  type RichInline,
+} from '../editor/model.js';
 import { actionView, entries, usable, type Catalog, type Entry } from './snapshot.js';
 
 function image(c: Catalog, kind: Kind, id?: string, alt?: string, decorative = false) {
@@ -25,8 +33,14 @@ function common(c: Catalog, row: Entry) {
   // Derive, never persist: hiding or replacing the source block also updates the automatic excerpt.
   let summary = 'summary' in d ? d.summary : '';
   if (!summary && d.kind === 'post') {
-    const text = d.blocks.find((b) => b.type === 'text' && !b.hidden && b.body.trim());
-    if (text?.type === 'text') summary = Array.from(text.body.trim()).slice(0, 160).join('');
+    for (const b of d.blocks) {
+      if (b.hidden) continue;
+      const text = b.type === 'text' ? b.body : b.type === 'rich-text' ? richText(b.content) : '';
+      if (text.trim()) {
+        summary = Array.from(text.trim()).slice(0, 160).join('');
+        break;
+      }
+    }
   }
   return {
     id: row.id,
@@ -109,6 +123,17 @@ function linkView(c: Catalog, link?: Link) {
     }
   }
 }
+function channels(c: Catalog, site: DraftOf<'site'> | undefined) {
+  return (site?.channels ?? []).flatMap((channel) => {
+    const link = channel.email
+      ? { type: 'email', href: `mailto:${encodeURIComponent(channel.email).replace(/%40/g, '@')}` }
+      : linkView(c, channel.target);
+    const qr = image(c, 'site', channel.qrId, channel.qrAlt || `${channel.label}二维码`);
+    return link || qr
+      ? [{ id: channel.id, label: channel.label, note: channel.note, link, qr, footer: channel.footer }]
+      : [];
+  });
+}
 function buttons(c: Catalog, links: Button[]) {
   return links.flatMap((l) => {
     const target = linkView(c, l.target);
@@ -150,6 +175,25 @@ function blockView(c: Catalog, e: Entry, b: Block): unknown {
         image: img ? { ...img, caption: b.image?.caption, focus: b.image?.focus } : null,
       };
     }
+    case 'rich-text': {
+      const img = b.image && image(c, e.data.kind, b.image.assetId, b.image.alt, b.image.decorative);
+      const inline = (line: RichInline[]) =>
+        line.map((run) => {
+          if (run.type === 'break') return run;
+          const { target, ...text } = run;
+          const href = linkView(c, target)?.href;
+          return href ? { ...text, href } : text;
+        });
+      return {
+        ...base,
+        content: b.content.map((node) =>
+          node.type === 'list'
+            ? { ...node, items: node.items.map(inline) }
+            : { ...node, children: inline(node.children) },
+        ),
+        image: img ? { ...img, caption: b.image?.caption, focus: b.image?.focus } : null,
+      };
+    }
     case 'gallery': {
       const images = b.images.flatMap((i) => {
         const img = image(c, e.data.kind, i.assetId, i.alt, i.decorative);
@@ -163,6 +207,26 @@ function blockView(c: Catalog, e: Entry, b: Block): unknown {
         return item ? [card(c, item)] : [];
       });
       return items.length ? { ...base, items } : null;
+    }
+    case 'collection': {
+      const items = b.ids.flatMap((id) => {
+        const item = c.entries.get(id);
+        return item?.path &&
+          item.id !== e.id &&
+          (item.data.kind === 'page' ||
+            item.data.kind === 'post' ||
+            (item.data.kind === 'resource' && item.data.visibility === 'public'))
+          ? [card(c, item)]
+          : [];
+      });
+      return items.length ? { ...base, items } : null;
+    }
+    case 'channels': {
+      const available = channels(c, entries(c, 'site')[0]?.data);
+      const items = b.channelIds.length
+        ? b.channelIds.flatMap((id) => available.filter((item) => item.id === id))
+        : available;
+      return items.length ? { ...base, channels: items } : null;
     }
     case 'action': {
       const action = actionView(c, b.actionId);
@@ -277,6 +341,7 @@ export function detail(c: Catalog, e: Entry) {
       theme: d.theme,
       contact: d.contact,
       logo: image(c, 'site', d.logoId),
+      channels: channels(c, d),
       teamNumber: d.teamNumber,
       locale: d.locale,
       timeZone: d.timeZone,
@@ -302,7 +367,10 @@ export function textMatches(e: Entry, q?: string) {
   if (d.kind === 'profile') fields.push(d.role, ...d.skills);
   if (d.kind === 'resource') fields.push(d.category, d.versionLabel, d.license, d.credit);
   if ('blocks' in d)
-    for (const b of d.blocks)
-      if (!b.hidden && (b.type === 'text' || b.type === 'hero')) fields.push(b.heading, b.body);
+    for (const b of d.blocks) {
+      if (b.hidden) continue;
+      if (b.type === 'text' || b.type === 'hero') fields.push(b.heading, b.body);
+      if (b.type === 'rich-text') fields.push(b.heading, richText(b.content).replace(/\s+/g, ' '));
+    }
   return fields.join(' ').toLocaleLowerCase().includes(q.toLocaleLowerCase());
 }

@@ -1,0 +1,96 @@
+.rich-editor {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.rich-editor > span {
+  font-weight: 600;
+}
+.rich-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px;
+  background: #f3f4f6;
+  border: 1px solid var(--line);
+}
+.rich-tools button {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+}
+.rich-tools button:hover {
+  border-color: var(--line);
+  background: #fff;
+}
+.rich-tools button[aria-pressed='true'] {
+  background: #e2e8f0;
+  border-color: #8796a8;
+}
+.rich-tools button:focus-visible,
+.rich-input:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.rich-input {
+  min-height: 10rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.rich-link {
+  display: grid;
+  gap: 6px;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  background: #f7f8fa;
+}
+.rich-notice {
+  color: #97340b;
+}
+.rich-prose {
+  max-width: 75ch;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.rich-input.rich-prose {
+  max-width: none;
+}
+.rich-prose > :not(:first-child) {
+  margin-block-start: 0.75em;
+}
+.rich-prose :is(h2, h3, h4) {
+  line-height: 1.25;
+}
+.rich-prose h2 {
+  font-size: 1.65em;
+}
+.rich-prose h3 {
+  font-size: 1.35em;
+}
+.rich-prose h4 {
+  font-size: 1.12em;
+}
+.rich-prose :is(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+.rich-prose blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--line);
+}
+.rich-prose code {
+  padding: 0.1em 0.2em;
+  background: #edf0f4;
+}
+.rich-prose a {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}

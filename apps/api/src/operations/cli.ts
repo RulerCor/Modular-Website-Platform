@@ -13,7 +13,7 @@ const help = `用法（从项目根目录执行，先确认目标数据库和目
   pnpm ops import <目录>              导入空内容库，待复核后手动发布
   pnpm ops backup <新目录>            加密灾备，需 BACKUP_PASSPHRASE
   pnpm ops restore <目录>             隔离恢复至全新空库，重放独立撤销清单
-  pnpm ops add-recovery-admins --reviewed  仅隔离期且不足两名管理员时，补入全新的双人主备
+  pnpm ops add-recovery-admins --reviewed  仅隔离期且不足两名管理员时，按部署登录策略补入全新管理员
   pnpm ops accept-recovery --reviewed  完成人工核对后解除隔离，仍暂停新发布
 目录可以是绝对路径或相对于仓库根的路径。导出目录不能已存在。`;
 
@@ -81,6 +81,7 @@ async function main() {
           [...configured.values()].map((p) => p.issuer),
           owners,
           portalAdmins(config.portalDatabase),
+          config.deploymentIdentityPolicy,
         );
       }
       case 'accept-recovery':

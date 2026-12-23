@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { iso, uuid } from '../core/shared.js';
 import type { Settings } from '../core/config.js';
+import { channelIds, channelList, collectionIds } from './reusable.js';
 
 export const kind = z.enum([
   'page',
@@ -65,6 +66,61 @@ const frame = {
   hidden: z.boolean().default(false),
 };
 const heading = title.default('');
+const richInline = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('text'),
+    text: z.string().min(1).max(40000),
+    marks: z
+      .array(z.enum(['bold', 'italic', 'underline', 'strike', 'code']))
+      .max(5)
+      .optional(),
+    target: link.optional(),
+  }),
+  z.strictObject({ type: z.literal('break') }),
+]);
+const richLine = z.array(richInline).max(256);
+const richNode = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('paragraph'), children: richLine }),
+  z.strictObject({
+    type: z.literal('heading'),
+    level: z.union([z.literal(2), z.literal(3), z.literal(4)]),
+    children: richLine,
+  }),
+  z.strictObject({ type: z.literal('quote'), children: richLine }),
+  z.strictObject({
+    type: z.literal('list'),
+    ordered: z.boolean(),
+    start: z.number().int().min(1).max(100000).optional(),
+    items: z.array(richLine).min(1).max(100),
+  }),
+]);
+export type RichNode = z.infer<typeof richNode>;
+export type RichInline = z.infer<typeof richInline>;
+
+export function richLines(content: RichNode[]) {
+  return content.flatMap((node, i) =>
+    node.type === 'list'
+      ? node.items.map((line, j) => ({ line, path: `${i}.items.${j}` }))
+      : [{ line: node.children, path: `${i}.children` }],
+  );
+}
+export function richText(content: RichNode[]) {
+  return richLines(content)
+    .map(({ line }) => line.map((run) => (run.type === 'text' ? run.text : '\n')).join(''))
+    .join('\n');
+}
+const richContent = z
+  .array(richNode)
+  .max(160)
+  .superRefine((content, ctx) => {
+    const lines = richLines(content);
+    if (
+      lines.reduce((total, { line }) => total + line.length + 1, 0) > 2000 ||
+      richText(content).length > 40000
+    )
+      ctx.addIssue({ code: 'custom', message: '富文本正文过长或格式过多' });
+  })
+  .default([]);
 const block = z.discriminatedUnion('type', [
   z.strictObject({
     ...frame,
@@ -87,11 +143,20 @@ const block = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ...frame,
+    type: z.literal('rich-text'),
+    heading,
+    content: richContent,
+    image: image.optional(),
+  }),
+  z.strictObject({
+    ...frame,
     type: z.literal('gallery'),
     heading,
     images: z.array(image).max(12).default([]),
   }),
   z.strictObject({ ...frame, type: z.literal('cards'), heading, ids: z.array(uuid).max(3).default([]) }),
+  z.strictObject({ ...frame, type: z.literal('collection'), heading, ids: collectionIds }),
+  z.strictObject({ ...frame, type: z.literal('channels'), heading, channelIds }),
   z.strictObject({
     ...frame,
     type: z.literal('posts'),
@@ -260,6 +325,7 @@ export const draft = z.discriminatedUnion('kind', [
     teamNumber: label.optional(),
     contact: z.email().optional(),
     logoId: id,
+    channels: channelList(link),
     theme: z
       .string()
       .regex(/^[a-z0-9-]{1,40}$/)
@@ -344,7 +410,14 @@ export function references(d: Draft, includeHidden = false) {
   };
   if ('coverId' in d) media(d.coverId, 'coverId');
   if ('seasonId' in d) ref(d.seasonId, 'seasonId', 'season');
-  if (d.kind === 'site') media(d.logoId, 'logoId');
+  if (d.kind === 'site') {
+    media(d.logoId, 'logoId');
+    d.channels?.forEach((channel, i) => {
+      const path = `channels.${i}`;
+      media(channel.qrId, `${path}.qrId`, channel.qrAlt || `${channel.label}二维码`);
+      target(channel.target, `${path}.target`);
+    });
+  }
   if (d.kind === 'post') {
     ref(d.targetPageId, 'targetPageId', 'page');
     ref(d.categoryId, 'categoryId', 'category');
@@ -375,10 +448,19 @@ export function references(d: Draft, includeHidden = false) {
       if ('seasonId' in b) ref(b.seasonId, `${p}.seasonId`, 'season');
       if (b.type === 'posts') ref(b.categoryId, `${p}.categoryId`, 'category');
       if (b.type === 'cards') b.ids.forEach((id, j) => ref(id, `${p}.ids.${j}`, ...routable));
+      if (b.type === 'collection')
+        b.ids.forEach((id, j) => ref(id, `${p}.ids.${j}`, 'page', 'post', 'resource'));
       if (b.type === 'action') ref(b.actionId, `${p}.actionId`, 'action');
       if (b.type === 'hero' || b.type === 'text') {
         if (b.image) media(b.image.assetId, `${p}.image`, b.image.alt, b.image.decorative);
         (b.type === 'hero' ? b.buttons : b.links).forEach((l, j) => target(l.target, `${p}.links.${j}`));
+      }
+      if (b.type === 'rich-text') {
+        if (b.image) media(b.image.assetId, `${p}.image`, b.image.alt, b.image.decorative);
+        for (const { line, path } of richLines(b.content))
+          line.forEach((run, j) => {
+            if (run.type === 'text') target(run.target, `${p}.content.${path}.${j}.target`);
+          });
       }
       if (b.type === 'gallery')
         b.images.forEach((img, j) => media(img.assetId, `${p}.images.${j}`, img.alt, img.decorative));

@@ -15,6 +15,7 @@
 | 试用完整网站和编辑后台 | `pnpm dev` · [访客首页](http://127.0.0.1:5173/) · [内容工作台](http://127.0.0.1:5173/studio) |
 | 只运行后端，接自己的网页或应用 | `pnpm dev:api` · [运行时接口](http://127.0.0.1:8347/openapi.json) · [请求示例](apps/api/README.md) |
 | 换品牌、改版式或增加页面区块 | [站点设置与表单](apps/web/src/fields.tsx) · [内容渲染](apps/web/src/content.tsx) · [服务端内容模型](apps/api/src/editor/model.ts) |
+| 交接给下一任网站运营 | [运营与交接清单](docs/deployment/handoff.md) |
 | 部署长期运行的站点 | [配置样例](apps/api/.env.example) · [生产配置与数据管理](apps/api/README.md#正式运行) |
 
 ## 本机试用
@@ -41,8 +42,11 @@ pnpm dev
 | 日常操作 | 平台如何处理 |
 | --- | --- |
 | 调整页面与导航 | 编辑可以排序和隐藏区块、设置主视觉、更换站点标志、挑选菜单目标。隐藏入口只改变导航，停止公开请撤回内容。 |
-| 合作写稿 | 编辑保存、预览并送审，发布员可退回或发布。并发修改会提示冲突，恢复旧版会生成草稿。 |
-| 账户与权限 | GitHub OAuth / OpenID Connect 登录，支持邀请复核、身份绑定、任期、角色和审计。管理员与发布员可分别授权。 |
+| 写稿与送审 | 可直接粘贴带格式的稿件，添加小标题、列表、引用、链接和获准的配图。编辑保存、预览并送审，发布员可退回或发布；恢复旧版会生成草稿。 |
+| 站点预设与页面模板 | 发布员可从工作台选择开站预设；也可单独用页面模板做动态页、参与页或资料导览。预设只预填新建表单，保存才生成草稿，不覆盖或发布现有内容。 |
+| 合集与公共渠道 | 在页面中用「有序合集」编排已公开的文章、页面和资料；在「站点设置」管理邮箱、外链、二维码与限时入口，可同时复用于页脚与页面。空渠道不显示。 |
+| 上线检查 | 工作台检查是否缺首页、公开导航目标是否可用、文章是否缺少可公开的封面；检查当前公开版本，不抓取外链。 |
+| 账户与权限 | 支持邀请复核、身份绑定、任期、角色和审计。投稿人仅能编辑及送审自己的文章，编辑可接手审改，发布员负责上线。投稿人没有素材库权限。 |
 | 成员与文件 | 内部档案和公开简介分开，公开简介按版本授权。共享资料可设为公开或仅内部可见，下载时重新检查版本、权限和期限。 |
 
 全新版式、自定义业务逻辑或新的内容类型由开发者在代码中扩展。后端是一个按业务模块组织的 Fastify 服务，通过 `/api/v1` 向浏览器和其他客户端提供数据。默认网页和工作台在同一个 React 项目中，后端可以独立构建、运行和测试。
@@ -53,7 +57,7 @@ pnpm dev
 
 ## 构建与验证
 
-`pnpm build` 生成 `apps/api/dist` 与 `apps/web/dist`。`pnpm start` 只启动已配置的持久后端，网页需要单独托管。正式运行使用 HTTPS、PostgreSQL 和持久化的撤销日志。独立模式首次初始化需要 GitHub OAuth、一个独立的 OIDC 身份来源，以及来自不同来源的两位管理员。详见[后端指南](apps/api/README.md)。
+`pnpm build` 生成 `apps/api/dist` 与 `apps/web/dist`。`pnpm start` 只启动已配置的持久后端，网页需要单独托管。正式运行使用 HTTPS、PostgreSQL 和持久化的撤销日志。独立部署默认使用 GitHub OAuth 与独立 OIDC；小团队也可配置 `DEPLOYMENT_IDENTITY_POLICY=github-only`，新站需两个不同的 GitHub 管理员账号。详见[后端指南](apps/api/README.md#正式运行)。需要站点地图 XML 和服务端分享卡片时，按 [SEO 部署指南](docs/deployment/seo.md) 启用。
 
 | 命令 · Command | 用途 · Purpose |
 | --- | --- |
@@ -80,9 +84,11 @@ Choose **＋ 文章**, write a title and body, pick **项目笔记**, save, prev
 
 ### Adapt it to your site
 
+Start from a site preset or page template; they prefill drafts and never publish or overwrite content. The visual editor supports structured rich text and formatted paste. Curate ordered collections and share a single set of public channels (links, email, QR images or time-limited actions) across pages and the footer. The studio also offers published-site launch checks.
+
 Editors can arrange or hide blocks, update branding and edit menus. Hiding a link changes navigation. Withdraw a document to stop serving it. Publishers can return drafts for changes or release them. Concurrent edits trigger a conflict, and restoring an old version creates a draft.
 
-GitHub OAuth and OpenID Connect support invitation review, linked identities, time-limited roles and audit records. Private member records stay separate from public profiles, which require consent for each revision. Downloads recheck the active version, expiry and permissions.
+GitHub OAuth and OpenID Connect support invitation review, linked identities, time-limited roles and audit records. The optional contributor role can edit and submit only its own posts without access to the shared media library. Private member records stay separate from public profiles, which require consent for each revision. Downloads recheck the active version, expiry and permissions.
 
 The React website and editor share a project. One modular Fastify service provides `/api/v1`. Extend [content models](apps/api/src/editor/model.ts), [editing forms](apps/web/src/fields.tsx) and [rendering](apps/web/src/content.tsx) for custom layouts and workflows.
 
@@ -92,7 +98,7 @@ The optional [robotics portal](apps/portal/README.md#english) adds season archiv
 
 ### Build and operate
 
-`pnpm build` compiles the services. `pnpm start` runs the configured API. Host `apps/web/dist` separately. Production needs HTTPS, PostgreSQL and a durable revocation log. A new standalone installation also needs GitHub OAuth, a separate OIDC provider and two administrators from distinct identity providers. See the [API guide](apps/api/README.md#english) and the [command table](#构建与验证). Browser tests use Edge on Windows and Chrome elsewhere unless `BROWSER_CHANNEL` selects another installed channel.
+`pnpm build` compiles the services. `pnpm start` runs the configured API. Host `apps/web/dist` separately. Production needs HTTPS, PostgreSQL and a durable revocation log. Standalone installations default to GitHub OAuth plus a separate OIDC provider; `DEPLOYMENT_IDENTITY_POLICY=github-only` supports two distinct GitHub administrators instead. See the [API guide](apps/api/README.md#english), the optional [server-rendered metadata setup](docs/deployment/seo.md), and the [command table](#构建与验证). Browser tests use Edge on Windows and Chrome elsewhere unless `BROWSER_CHANNEL` selects another installed channel.
 
 ## 许可证 · License
 

@@ -21,6 +21,7 @@ import './accounts.css';
 const portal = 'urn:ftc:portal';
 const roleNames: Record<string, string> = {
   member: '成员',
+  contributor: '投稿人（仅自己的文章）',
   editor: '内容编辑',
   publisher: '发布人',
   archivist: '档案员',

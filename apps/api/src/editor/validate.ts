@@ -2,7 +2,16 @@ import type { Catalog } from '../catalog/snapshot.js';
 import { usable } from '../catalog/snapshot.js';
 import type { Tx } from '../core/db.js';
 import { digest, type Context } from '../core/shared.js';
-import { acceptsPosts, enabledContent, pathFor, references, type Draft, type Link } from './model.js';
+import {
+  acceptsPosts,
+  enabledContent,
+  pathFor,
+  references,
+  richLines,
+  richText,
+  type Draft,
+  type Link,
+} from './model.js';
 
 export interface Issue {
   field: string;
@@ -104,6 +113,8 @@ export async function publicationIssues(tx: Tx, ctx: Context, c: Catalog, id: st
           problem(field, '限时链接必须引用行动入口');
       }
   }
+  if (d.kind === 'site')
+    d.channels?.forEach((channel, i) => checkLink(channel.target, `channels.${i}.target`));
   if (d.kind === 'menu')
     for (const area of ['header', 'footer'] as const)
       d[area].forEach((item, i) => {
@@ -113,6 +124,10 @@ export async function publicationIssues(tx: Tx, ctx: Context, c: Catalog, id: st
         item.children.forEach((child, j) => checkLink(child.target, `${area}.${i}.children.${j}`));
       });
   if ('blocks' in d) {
+    d.blocks.forEach((block, i) => {
+      if (block.type === 'collection' && !block.hidden && block.ids.includes(id))
+        problem(`blocks.${i}.ids`, '合集不能收录当前页面或文章本身');
+    });
     const visible = d.blocks.filter((b) => !b.hidden);
     if (
       d.kind === 'page' &&
@@ -138,6 +153,13 @@ export async function publicationIssues(tx: Tx, ctx: Context, c: Catalog, id: st
         (b.type === 'hero' ? b.buttons : b.links).forEach((btn, j) =>
           checkLink(btn.target, `${f}.links.${j}`),
         );
+      }
+      if (b.type === 'rich-text') {
+        if (!richText(b.content).trim() && !b.heading && !b.image) problem(f, '请补全图文内容');
+        for (const { line, path } of richLines(b.content))
+          line.forEach((run, j) => {
+            if (run.type === 'text') checkLink(run.target, `${f}.content.${path}.${j}.target`);
+          });
       }
       if (b.type === 'gallery' && !b.images.length) problem(f, '请选择图片');
       if (b.type === 'action' && !b.actionId) problem(f, '请选择行动入口');

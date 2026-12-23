@@ -95,14 +95,14 @@ await fetch(base + '/auth/logout', {
 ## 正式运行
 
 1. 通过运行环境或 `apps/api/.env` 注入[配置](.env.example)。设置 `NODE_ENV=production`，配置 PostgreSQL 的 `DATABASE_URL`、独立持久化的 `REVOCATION_LOG`，以及不带尾斜线的 HTTPS 地址 `API_ORIGIN`。使用前端时设置 `WEB_ORIGIN`，让第三方登录成功或失败都返回前端。请勿提交真实凭据。
-2. 独立模式设置 `GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET` 和 `OIDC_PROVIDERS`。OIDC 是 OpenID Connect，可接入学校或机构的统一登录。每个提供方登记回调 `{API_ORIGIN}/api/v1/auth/{provider}/callback`。GitHub 的 `provider` 为 `github`，其他来源使用配置中的 `id`。
-3. 在新库首次初始化前，设置 `BOOTSTRAP_ADMINS`，至少两位管理员，来自至少两个不同身份来源。用 GitHub 数字用户 ID 或 OIDC 的 `sub` 标识本人。已有用户后，账号变更由管理界面处理。需要本地邀请账号的情况见[门户联动](../portal/README.md)。
+2. 独立部署设置 `GITHUB_CLIENT_ID` 和 `GITHUB_CLIENT_SECRET`。默认 `DEPLOYMENT_IDENTITY_POLICY=multi-provider`，还需要 `OIDC_PROVIDERS` 中的独立 OpenID Connect 身份来源；设为 `github-only` 时 `OIDC_PROVIDERS` 必须为空且不能启用门户联动。为实际启用的每个提供方注册 `{API_ORIGIN}/api/v1/auth/{provider}/callback`，GitHub 的 `{provider}` 为 `github`。
+3. 新库用 `BOOTSTRAP_ADMINS` 配置至少两位不同的管理员。多来源模式要求至少两个不同身份来源；GitHub 单一来源要求填写已核实、互不相同的 GitHub 数字用户 ID（用字符串）。多来源模式使用 GitHub 数字 ID 或 OIDC 的 `sub`，不使用昵称或邮箱。已有用户后在管理界面授权；切换已有站到 GitHub 单一来源前，先确认两位现有管理员能用 GitHub 登录，切换不会重跑初始化，旧的非 GitHub 会话不再被接受。
 4. 从仓库根目录执行 `pnpm --filter @website/api build` 和 `pnpm start`。服务会校验并执行迁移。保留 `apps/api/migrations` 目录。用 `/health/live` 检查进程，`/health/ready` 检查数据库。开发、测试和生产使用各自的数据库。
-5. 如需自带前端，执行 `pnpm build`，托管 `apps/web/dist`。前端页面回退到 `index.html`，优先转发 `/api/` 到后端并禁用缓存。推荐将两个 origin 设为同一个公开 HTTPS 地址。可按需转发 `/openapi.json`。数据库、撤销日志与备份要放在公开目录之外。
+5. 如需自带前端，执行 `pnpm build`，托管 `apps/web/dist`。前端页面回退到 `index.html`，优先转发 `/api/` 到后端并禁用缓存。推荐将两个 origin 设为同一个公开 HTTPS 地址。可按需转发 `/openapi.json`。数据库、撤销日志与备份要放在公开目录之外。启用 `/sitemap.xml`、`robots.txt` 和服务端分享元数据，请用 [SEO 部署指南](../../docs/deployment/seo.md) 中的同源反代配置。
 
-新站登录后进入「内容工作台」。先发布「站点设置」和一个「分类」，再创建「页面」并把页面位置设为「首页」。创建导航时选择已发布的目标。工作区邀请需要管理员复核。管理员角色负责账号管理，日常发布需要发布员角色。
+新站登录后进入「内容工作台」。先发布「站点设置」和一个「分类」，再创建「页面」并把页面位置设为「首页」。创建导航时选择已发布的目标。工作区邀请需要管理员复核。管理员角色负责账号管理，日常发布需要发布员角色。只需要独立投稿的人员可以授予 `contributor`：其工作台只列出自己的文章，不能发布、查看别人的草稿或访问共享素材库。
 
-**迁移和恢复。** `pnpm ops help` 列出命令。`export` / `import` 用于迁移可编辑内容，包内可能包含草稿，导入后须审核发布。`backup` / `restore` 用于加密灾备，需从环境提供至少 32 个随机字符的 `BACKUP_PASSPHRASE`。恢复目标必须是空库，恢复时重放独立撤销日志。核实后使用 `accept-recovery --reviewed` 解除隔离，发布仍暂停，需管理员另行恢复。
+**迁移和恢复。** `pnpm ops help` 列出命令。`export` / `import` 用于迁移可编辑内容，包内可能包含草稿，导入后须审核发布。`backup` / `restore` 用于加密灾备，需从环境提供至少 32 个随机字符的 `BACKUP_PASSPHRASE`。恢复目标必须是空库，恢复时重放独立撤销日志。加密灾备保留文章归属；可携内容包不带账号或归属。隔离期间若不足两名可登录的管理员，线下核实新账号后，可用 `add-recovery-admins --reviewed` 补入新管理员：默认模式仍须不同登录来源，GitHub-only 模式使用不同的 GitHub 数字账号 ID，不复用已有身份。核实后使用 `accept-recovery --reviewed` 解除隔离，发布仍暂停，需管理员另行恢复。
 
 ## English
 
@@ -121,9 +121,9 @@ To add a block, extend the [model](src/editor/model.ts), [publication checks](sr
 ### Production
 
 1. Supply [settings](.env.example) via environment variables or `apps/api/.env`. Keep secrets out of source control. Set `NODE_ENV=production`, a PostgreSQL `DATABASE_URL`, a separate durable `REVOCATION_LOG` and an HTTPS `API_ORIGIN` without a trailing slash. Set `WEB_ORIGIN` for browser login redirects, including errors.
-2. Standalone deployments require GitHub OAuth credentials and a separate OpenID Connect provider. Register `{API_ORIGIN}/api/v1/auth/{provider}/callback` for each, using `github` or the configured OIDC `id`. On a new database, supply at least two `BOOTSTRAP_ADMINS` from distinct providers. Verify GitHub numeric IDs and OIDC `sub` values. Manage subsequent users in the UI. The [optional portal](../portal/README.md#english) provides a separate invitation-based sign-in mode.
+2. Configure GitHub OAuth credentials. `DEPLOYMENT_IDENTITY_POLICY=multi-provider` (the default) also requires a separate OpenID Connect provider with at least two bootstrap admins from distinct providers. `github-only` instead requires empty `OIDC_PROVIDERS`, no portal integration, and at least two distinct, verified numeric GitHub IDs in `BOOTSTRAP_ADMINS` on a new site. Use strings for the numeric IDs. Register `{API_ORIGIN}/api/v1/auth/{provider}/callback` for each enabled provider. Manage subsequent users in the UI. Before switching an existing site to GitHub-only, verify two active admins can use GitHub: startup does not rerun bootstrap, and non-GitHub sessions stop being accepted.
 3. Run `pnpm --filter @website/api build` and `pnpm start`. Keep `apps/api/migrations` available at runtime. Startup checks and applies migrations. Use separate databases per environment. Check `/health/live` and `/health/ready` for process and database readiness.
-4. To use the supplied frontend, run `pnpm build` and host `apps/web/dist`. Proxy `/api/` without caching before the SPA fallback to `index.html`. Prefer a single public HTTPS origin for both settings. Optionally proxy `/openapi.json`. Keep data, logs and backups outside the web root.
+4. To use the supplied frontend, run `pnpm build` and host `apps/web/dist`. Proxy `/api/` without caching before the SPA fallback to `index.html`. Prefer a single public HTTPS origin for both settings. Optionally proxy `/openapi.json`. Keep data, logs and backups outside the web root. To serve `sitemap.xml`, `robots.txt` and share metadata, follow the [optional SEO deployment guide](../../docs/deployment/seo.md).
 5. In the editor, publish site settings, a category, a page in the homepage slot and a menu targeting published content. Workspace invitations need administrator review. Account administration and publishing are distinct roles.
 
 Run `pnpm ops help` for data operations. Content exports may contain drafts. Review before republishing imported content. Encrypted backup and restore require a random `BACKUP_PASSPHRASE` of at least 32 characters. Restore into an empty database with the separate revocation log. After verification, `accept-recovery --reviewed` lifts quarantine. Publication remains paused until an administrator resumes it.

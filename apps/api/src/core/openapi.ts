@@ -44,7 +44,7 @@ const image = obj(
   ['url', 'alt'],
 );
 const features = obj({ seasons: bool, resources: bool, members: bool }, ['seasons', 'resources', 'members']);
-const roles = list(choices('admin', 'publisher', 'archivist', 'editor', 'member'));
+const roles = list(choices('admin', 'publisher', 'archivist', 'editor', 'member', 'contributor'));
 const identity = obj({ id: uuid, issuer: str, subject: str, created_at: date }, ['id', 'issuer']);
 const link = obj({
   type: str,
@@ -56,6 +56,40 @@ const link = obj({
   closesAt: date,
 });
 const nav = list(obj({ label: str, target: nullable(link), children: list(link) }, ['label', 'children']));
+const channel = obj(
+  { id: uuid, label: str, note: str, link: nullable(link), qr: nullable(image), footer: bool },
+  ['id', 'label', 'note', 'link', 'qr', 'footer'],
+);
+const richRun = {
+  oneOf: [
+    obj({ type: choices('break') }, ['type']),
+    obj(
+      {
+        type: choices('text'),
+        text: str,
+        marks: list(choices('bold', 'italic', 'underline', 'strike', 'code')),
+        href: str,
+      },
+      ['type', 'text'],
+    ),
+  ],
+};
+const richLine = list(richRun);
+const richNode = {
+  oneOf: [
+    obj({ type: choices('paragraph', 'quote'), children: richLine }, ['type', 'children']),
+    obj({ type: choices('heading'), level: { type: 'integer', enum: [2, 3, 4] }, children: richLine }, [
+      'type',
+      'level',
+      'children',
+    ]),
+    obj({ type: choices('list'), ordered: bool, start: int, items: list(richLine) }, [
+      'type',
+      'ordered',
+      'items',
+    ]),
+  ],
+};
 const docState = {
   id: uuid,
   version: int,
@@ -150,6 +184,8 @@ const block = obj(
     image: nullable(image),
     images: list(image),
     items: list(ref('Card')),
+    channels: list(channel),
+    content: list(richNode),
     action: link,
     buttons: list(link),
     links: list(link),
@@ -294,6 +330,7 @@ const common: Record<string, Schema> = {
           locale: str,
           timeZone: str,
           logo: nullable(image),
+          channels: list(channel),
         }),
       ),
       siteRevision: int,

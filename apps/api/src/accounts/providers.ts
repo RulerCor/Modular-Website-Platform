@@ -2,6 +2,8 @@ import * as oidc from 'openid-client';
 import { z } from 'zod';
 import type { Settings, OidcConfig } from '../core/config.js';
 
+export const githubIssuer = 'https://github.com';
+
 export interface Flow {
   redirect: string;
   state: string;
@@ -28,7 +30,7 @@ async function authorizationParams(flow: Flow) {
 export function githubProvider(keys: NonNullable<Settings['github']>, send: typeof fetch = fetch): Provider {
   return {
     id: 'github',
-    issuer: 'https://github.com',
+    issuer: githubIssuer,
     label: 'GitHub',
     async authorize(flow) {
       const params = new URLSearchParams({ client_id: keys.clientId, ...(await authorizationParams(flow)) });
@@ -110,7 +112,8 @@ export function oidcProvider(settings: OidcConfig, mockFetch?: oidc.CustomFetch)
   };
 }
 export function providers(config: Settings) {
-  const list: Provider[] = config.oidc.map((c) => oidcProvider(c));
+  const list: Provider[] =
+    config.deploymentIdentityPolicy === 'github-only' ? [] : config.oidc.map((c) => oidcProvider(c));
   if (config.github) list.push(githubProvider(config.github));
   if (new Set(list.map((p) => p.issuer)).size !== list.length) throw new Error('身份来源的签发者必须唯一');
   return new Map(list.map((p) => [p.id, p]));

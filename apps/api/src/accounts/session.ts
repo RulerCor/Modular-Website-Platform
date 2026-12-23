@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { validateGitHubBootstrap } from '../core/config.js';
 import type { Tx } from '../core/db.js';
 import {
   audit,
@@ -11,6 +12,7 @@ import {
   type Context,
   type Actor,
 } from '../core/shared.js';
+import { githubIssuer } from './providers.js';
 
 export const sessionName = 'team_session';
 export const guardName = 'team_auth_flow';
@@ -29,9 +31,22 @@ export const cookieOpts = (ctx: Context) => ({
   secure: ctx.config.apiOrigin.startsWith('https:'),
 });
 export async function initializeAccounts(ctx: Context) {
-  await ctx.db.bindEnvironment(ctx.config.mode);
+  const conf = ctx.config;
+  const githubOnly = conf.deploymentIdentityPolicy === 'github-only';
+  if (githubOnly) {
+    const github = ctx.providers.get('github');
+    if (
+      conf.portalDatabase ||
+      conf.mode === 'demo' ||
+      conf.mode === 'test' ||
+      ctx.providers.size !== 1 ||
+      github?.id !== 'github' ||
+      github.issuer !== githubIssuer
+    )
+      throw new Error('github-only 仅支持 GitHub 登录，不允许使用其他身份来源');
+  }
+  await ctx.db.bindEnvironment(conf.mode);
   await ctx.db.write(async (tx) => {
-    const conf = ctx.config;
     if (await tx.one('SELECT 1 FROM site_control WHERE quarantined'))
       throw new Error('灾备尚未核验，请离线核对并完成接管');
     if (await tx.one('SELECT 1 FROM users LIMIT 1')) return;
@@ -42,7 +57,8 @@ export async function initializeAccounts(ctx: Context) {
       return;
     }
     if (conf.portalDatabase && !conf.owners.length) return;
-    if (conf.owners.length < 2 || new Set(conf.owners.map((a) => a.provider)).size < 2)
+    if (githubOnly) validateGitHubBootstrap(conf.owners);
+    else if (conf.owners.length < 2 || new Set(conf.owners.map((a) => a.provider)).size < 2)
       throw new Error('新站初始化需要两位独立登录来源的管理员，详见 BOOTSTRAP_ADMINS。试用请执行 pnpm dev');
     for (const owner of conf.owners) {
       const p = ctx.providers.get(owner.provider);
@@ -107,8 +123,9 @@ export async function actorFor(tx: Tx, ctx: Context, cookie?: string) {
   return tx.one<Actor>(
     `SELECT u.id,u.label,u.roles,u.term_end,s.identity_id,s.created_at AS authenticated_at
     FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=$1 AND s.expires_at>$2 AND u.state='active'
-    AND (u.term_end IS NULL OR u.term_end>$2)`,
-    [digest(cookie), ctx.now()],
+    AND (u.term_end IS NULL OR u.term_end>$2)
+    AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM identities i WHERE i.id=s.identity_id AND i.issuer=$3))`,
+    [digest(cookie), ctx.now(), ctx.config.deploymentIdentityPolicy === 'github-only' ? githubIssuer : null],
   );
 }
 export async function authenticated(tx: Tx, ctx: Context, cookie?: string) {

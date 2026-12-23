@@ -1,3 +1,4 @@
+import { ChannelsView } from './reusable';
 import { DecisionLayer } from './decision';
 import { lazy, Suspense, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -48,7 +49,7 @@ function canOpen(user: Account, site: Site) {
   if (path === '/archive') return site.features.members && user.roles.includes('archivist');
   // Archivists edit public profiles via a document link from the private archive.
   return (
-    user.roles.some((r) => r === 'publisher' || r === 'editor') ||
+    user.roles.some((r) => r === 'publisher' || r === 'editor' || r === 'contributor') ||
     (!!query.get('id') && !query.has('media') && user.roles.includes('archivist'))
   );
 }
@@ -150,6 +151,7 @@ function App() {
             </div>
           </div>
           <p>{data.site?.summary}</p>
+          <ChannelsView channels={data.site?.channels?.filter((channel) => channel.footer) || []} />
         </div>
       </footer>
     </>

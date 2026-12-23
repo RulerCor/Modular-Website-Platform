@@ -31,11 +31,21 @@ export interface Document {
   last_publication: Date | null;
   updated_at: Date;
   updated_by: string | null;
+  owner_id: string | null;
 }
-export const columns =
+const columns =
   'id,kind,version,draft,released,online,locked,review,feedback,path,first_publication,last_publication,updated_at,updated_by';
+export const projection =
+  columns
+    .split(',')
+    .map((k) => `d.${k}`)
+    .join(',') + ',o.owner_id';
+export const documentsWithOwners = 'documents d LEFT JOIN post_owners o ON o.doc_id=d.id';
 export async function document(tx: Tx, id: string) {
-  return found(await tx.one<Document>(`SELECT ${columns} FROM documents WHERE id=$1`, [id]), '未找到该内容');
+  return found(
+    await tx.one<Document>(`SELECT ${projection} FROM ${documentsWithOwners} WHERE d.id=$1`, [id]),
+    '未找到该内容',
+  );
 }
 export async function revision(tx: Tx, id: string, rev: number): Promise<Draft> {
   return found(
@@ -51,17 +61,53 @@ export function stateOf(doc: Document) {
   if (doc.online) return doc.draft ? 'changed' : 'published';
   return doc.released ? 'withdrawn' : 'draft';
 }
-export function present(doc: Document) {
-  return { ...doc, state: stateOf(doc) };
+export function present<T extends Document>(row: T) {
+  const { owner_id: _owner, ...doc } = row;
+  return { ...doc, state: stateOf(row) };
 }
-export function canEdit(a: Actor, d: Draft) {
-  if (['site', 'menu', 'action', 'category'].includes(d.kind)) permit(a, 'publisher');
-  else if (d.kind === 'profile') permit(a, 'publisher', 'archivist');
+export function scopedContributor(a: Actor) {
+  return may(a, 'contributor') && !may(a, 'editor');
+}
+function ownsPost(a: Actor, doc: Document) {
+  return doc.kind === 'post' && doc.owner_id === a.id && may(a, 'contributor');
+}
+export function readable(a: Actor, doc: Document) {
+  return doc.kind === 'profile'
+    ? may(a, 'publisher') || may(a, 'archivist')
+    : may(a, 'editor') || ownsPost(a, doc);
+}
+export function canRead(a: Actor, doc: Document) {
+  if (readable(a, doc)) return;
+  requireThat(!scopedContributor(a), 404, 'NOT_FOUND', '未找到该内容');
+  permit(a, ...(doc.kind === 'profile' ? (['publisher', 'archivist'] as const) : (['editor'] as const)));
+}
+export function canEdit(a: Actor, kind: Kind, doc?: Document) {
+  if (doc && scopedContributor(a)) canRead(a, doc);
+  if (kind === 'post' && (doc ? ownsPost(a, doc) : may(a, 'contributor'))) return;
+  if (['site', 'menu', 'action', 'category'].includes(kind)) permit(a, 'publisher');
+  else if (kind === 'profile') permit(a, 'publisher', 'archivist');
   else permit(a, 'editor');
 }
-export function canRead(a: Actor, kind: Kind) {
-  if (kind === 'profile') permit(a, 'publisher', 'archivist');
-  else permit(a, 'editor');
+
+function checkContributorAssets(data: Draft, prior?: Draft) {
+  // A reviewer can add media to the same article. The contributor can retain or remove those references,
+  // but cannot attach another asset or reuse an attachment elsewhere. Count hidden references too.
+  const keys = (d: Draft) =>
+    references(d, true).assets.map(({ id, path }) => {
+      const block = /^blocks\.(\d+)\.(.+)$/.exec(path);
+      const field =
+        block && 'blocks' in d
+          ? ['block', d.blocks[Number(block[1])]?.id, block[2]!.replace(/^images\.\d+$/, 'images')]
+          : [path];
+      return JSON.stringify([id, ...field]);
+    });
+  const retained = new Map<string, number>();
+  for (const key of prior ? keys(prior) : []) retained.set(key, (retained.get(key) ?? 0) + 1);
+  for (const key of keys(data)) {
+    const count = retained.get(key) ?? 0;
+    requireThat(count > 0, 403, 'ASSET_ATTACH_FORBIDDEN', '投稿人不能添加素材，请联系内容编辑');
+    retained.set(key, count - 1);
+  }
 }
 function prepare(data: Draft, id: string, old?: Draft) {
   if (data.kind === 'page' && old?.kind === 'page')
@@ -91,7 +137,8 @@ async function store(tx: Tx, ctx: Context, a: Actor, id: string, rev: number, da
   );
 }
 export async function create(tx: Tx, ctx: Context, a: Actor, data: Draft, personId?: string) {
-  canEdit(a, data);
+  canEdit(a, data.kind);
+  if (scopedContributor(a) && data.kind === 'post') checkContributorAssets(data);
   requireThat(data.kind !== 'profile' || personId, 422, 'ROSTER_LINK_REQUIRED', '请从成员档案创建公开简介');
   requireThat(enabledContent(data, ctx.config), 404, 'MODULE_DISABLED', '该模块未启用');
   const id = randomUUID();
@@ -100,6 +147,8 @@ export async function create(tx: Tx, ctx: Context, a: Actor, data: Draft, person
     `INSERT INTO documents(id,kind,person_id,draft,updated_at,updated_by) VALUES($1,$2,$3,1,$4,$5)`,
     [id, data.kind, personId ?? null, ctx.now(), a.id],
   );
+  if (data.kind === 'post')
+    await tx.query('INSERT INTO post_owners(doc_id,owner_id) VALUES($1,$2)', [id, a.id]);
   await store(tx, ctx, a, id, 1, data);
   await audit(tx, ctx, a.id, 'content.created', id, { kind: data.kind });
   return { ...present(await document(tx, id)), data };
@@ -113,11 +162,12 @@ export async function save(
   expected: number,
   restoreFrom?: number,
 ) {
-  canEdit(a, data);
+  canEdit(a, doc.kind, doc);
   expectVersion(doc.version, expected);
   requireThat(data.kind === doc.kind, 422, 'TYPE_FIXED', '不能更换内容类型');
   requireThat(enabledContent(data, ctx.config), 404, 'MODULE_DISABLED', '该模块未启用');
   const prior = await latest(tx, doc);
+  if (scopedContributor(a) && data.kind === 'post') checkContributorAssets(data, prior);
   prepare(data, doc.id, prior);
   if (restoreFrom && 'slug' in prior && 'slug' in data) data.slug = prior.slug;
   const v = doc.version + 1;
@@ -129,7 +179,16 @@ export async function save(
   if (restoreFrom) await audit(tx, ctx, a.id, 'content.restored', doc.id, { restoreFrom, v });
   return { ...present(await document(tx, doc.id)), data };
 }
-export async function preparePreview(tx: Tx, ctx: Context, doc: Document, rev?: number, asCurrent = false) {
+export async function preparePreview(
+  tx: Tx,
+  ctx: Context,
+  a: Actor,
+  doc: Document,
+  rev?: number,
+  asCurrent = false,
+) {
+  canRead(a, doc);
+  const textOnly = doc.kind === 'post' && scopedContributor(a);
   const n = rev ?? doc.draft ?? doc.released!;
   const data = await revision(tx, doc.id, n),
     c = await catalog(tx, ctx);
@@ -146,8 +205,9 @@ export async function preparePreview(tx: Tx, ctx: Context, doc: Document, rev?: 
     last_publication: now,
   };
   c.entries.set(doc.id, item);
-  c.preview = true;
+  c.preview = !textOnly;
   if (asCurrent && data.kind === 'season') c.currentSeason = doc.id;
+  const view = textOnly ? { ...c, assets: new Map() } : c;
   const changedFields = Object.keys({ ...old, ...data }).filter(
     (k) => JSON.stringify(Reflect.get(old ?? {}, k)) !== JSON.stringify(Reflect.get(data, k)),
   );
@@ -160,12 +220,13 @@ export async function preparePreview(tx: Tx, ctx: Context, doc: Document, rev?: 
     errors,
     changedFields,
     affected,
-    preview: detail(c, item),
-    simulatedHome: asCurrent
-      ? (Array.from(c.entries.values())
-          .filter((x) => x.path === '/')
-          .map((x) => detail(c, x))[0] ?? null)
-      : undefined,
+    preview: detail(view, item),
+    simulatedHome:
+      asCurrent && !textOnly
+        ? (Array.from(c.entries.values())
+            .filter((x) => x.path === '/')
+            .map((x) => detail(c, x))[0] ?? null)
+        : undefined,
   };
 }
 export async function release(tx: Tx, ctx: Context, a: Actor, doc: Document) {
@@ -228,7 +289,6 @@ export async function review(
   action: 'submit' | 'return' | 'discard' | 'unlock',
   reason?: string,
 ) {
-  const data = await latest(tx, doc);
   if (action === 'unlock') {
     permit(a, 'admin');
     requireThat(doc.locked, 409, 'NOT_LOCKED', '此内容未被锁定');
@@ -237,7 +297,8 @@ export async function review(
       [doc.id, ctx.now(), a.id],
     );
   } else {
-    canEdit(a, data);
+    canEdit(a, doc.kind, doc);
+    if (action === 'discard' && doc.kind === 'post') permit(a, 'editor');
     requireThat(doc.draft, 409, 'NO_DRAFT', '需要工作稿');
     if (action === 'discard') {
       requireThat(

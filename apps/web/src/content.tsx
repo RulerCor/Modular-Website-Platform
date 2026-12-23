@@ -15,6 +15,10 @@ import {
   type Page,
 } from './api';
 import { Notice, Target, Pager, SearchBox } from './shell';
+import { RichTextBody } from './RichTextBody';
+import { richText } from './rich-text';
+import { ChannelsView } from './reusable';
+
 function Picture({ m }: { m: Media }) {
   return (
     <figure>
@@ -80,8 +84,22 @@ export function Blocks({ blocks, site }: { blocks: Block[]; site: Site }) {
                 )}
               </div>
             )}
-            {b.items && <Rows items={b.items} />}
+            {b.items &&
+              (b.type === 'collection' ? (
+                <ol className="reusable-collection">
+                  {b.items.map((item) => (
+                    <li key={item.id}>
+                      <a href={web(item.path)}>{item.title}</a>
+                      {item.summary && <p>{item.summary}</p>}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <Rows items={b.items} />
+              ))}
+            {b.channels && <ChannelsView channels={b.channels} />}
             {b.body && <p className={'copy ' + b.style}>{b.body}</p>}
+            {b.type === 'rich-text' && b.content && <RichTextBody content={b.content} />}
             {b.image && <Picture m={b.image} />}
             {b.images && (
               <div className="gallery">
@@ -116,11 +134,14 @@ export function Blocks({ blocks, site }: { blocks: Block[]; site: Site }) {
             {![
               'hero',
               'text',
+              'rich-text',
               'posts',
               'members',
               'resources',
               'gallery',
               'cards',
+              'collection',
+              'channels',
               'facts',
               'action',
             ].includes(b.type) && <p>此内容需要新版页面支持，请联系 {site.site?.contact || '管理员'}。</p>}
@@ -191,9 +212,11 @@ export function Article({
               ))}
             </div>
             {c.summary &&
-              !c.blocks?.some((b) => b.type === 'text' && b.body?.trim().startsWith(c.summary)) && (
-                <p className="lead">{c.summary}</p>
-              )}
+              !c.blocks?.some((b) => {
+                const text =
+                  b.type === 'rich-text' && b.content ? richText(b.content) : b.type === 'text' ? b.body : '';
+                return text?.trim().startsWith(c.summary);
+              }) && <p className="lead">{c.summary}</p>}
             {c.cover && <Picture m={c.cover} />}
           </>
         )}

@@ -17,6 +17,7 @@ import {
   search,
   uuid,
   version,
+  type Actor,
   type Api,
   type Context,
 } from '../core/shared.js';
@@ -25,16 +26,19 @@ import { draft, enabled, enabledContent, kind, slotPath, acceptsPosts } from './
 import {
   canEdit,
   canRead,
-  columns,
   create,
   document,
+  documentsWithOwners,
   latest,
   preparePreview,
   present,
+  projection,
+  readable,
   release,
   review,
   revision,
   save,
+  scopedContributor,
   stateOf,
   takeDown,
   type Document,
@@ -64,12 +68,16 @@ export function editorRoutes(api: Api, ctx: Context) {
     kind.options.filter((k) => !enabled(k, ctx.config)),
     Object.keys(slotPath).filter((slot) => !enabledContent({ kind: 'page', slot }, ctx.config)),
   ];
-  const projection = columns
-    .split(',')
-    .map((k) => 'd.' + k)
-    .join(',');
-  const visible = `FROM documents d JOIN revisions r ON r.doc_id=d.id AND r.rev=COALESCE(d.draft,d.released)
+  const visible = `FROM ${documentsWithOwners} JOIN revisions r ON r.doc_id=d.id AND r.rev=COALESCE(d.draft,d.released)
     WHERE d.kind <> ALL($1::text[]) AND COALESCE(r.payload->>'slot','') <> ALL($2::text[])`;
+  const readScope = `((d.kind='profile' AND $3::boolean) OR (d.kind<>'profile' AND $4::boolean)
+    OR (d.kind='post' AND o.owner_id=$5::uuid))`;
+  const scopeParams = (a: Actor, profiles: boolean) => [
+    ...excluded,
+    profiles,
+    may(a, 'editor'),
+    may(a, 'contributor') ? a.id : null,
+  ];
   async function visibleDocument(tx: Tx, id: string) {
     return found(
       await tx.one<Document>(`SELECT ${projection} ${visible} AND d.id=$3`, [...excluded, id]),
@@ -77,17 +85,18 @@ export function editorRoutes(api: Api, ctx: Context) {
     );
   }
   api.get('/editor/workspace', { schema: { ...edit, summary: '工作台入口与站点状态' } }, (req) =>
-    access(ctx, req, ['editor', 'admin', 'archivist'], async (tx, a) => {
+    access(ctx, req, ['editor', 'admin', 'archivist', 'contributor'], async (tx, a) => {
       const state = await tx.required(
         'SELECT frozen,quarantined,current_season,season_version FROM site_control',
       );
-      const counts = may(a, 'editor')
-        ? await tx.query(
-            `SELECT d.kind, count(*)::int total,count(*) FILTER (WHERE d.draft IS NOT NULL)::int drafts,
-      count(*) FILTER (WHERE d.review='submitted')::int submitted ${visible} AND (d.kind<>'profile' OR $3) GROUP BY d.kind`,
-            [...excluded, may(a, 'publisher') || may(a, 'archivist')],
-          )
-        : [];
+      const counts =
+        may(a, 'editor') || scopedContributor(a)
+          ? await tx.query(
+              `SELECT d.kind, count(*)::int total,count(*) FILTER (WHERE d.draft IS NOT NULL)::int drafts,
+      count(*) FILTER (WHERE d.review='submitted')::int submitted ${visible} AND ${readScope} GROUP BY d.kind`,
+              scopeParams(a, may(a, 'editor') && (may(a, 'publisher') || may(a, 'archivist'))),
+            )
+          : [];
       return {
         roles: a.roles,
         features: ctx.config.features,
@@ -101,24 +110,29 @@ export function editorRoutes(api: Api, ctx: Context) {
     '/editor/documents',
     { schema: { ...edit, summary: '检索草稿、线上版本与审核队列', querystring: filters } },
     (req) =>
-      access(ctx, req, ['editor', 'admin', 'archivist'], async (tx, a) => {
+      access(ctx, req, ['editor', 'admin', 'archivist', 'contributor'], async (tx, a) => {
         const q = req.query;
         const docs = await tx.query<Document & { title: string }>(
           `SELECT ${projection},r.payload->>'title' AS title ${visible}
-      AND ($3::text IS NULL OR d.kind=$3) AND ($4::text IS NULL OR r.payload->>'seasonId'=$4)
-      AND ($5::text IS NULL OR r.payload->>'categoryId'=$5) ORDER BY d.updated_at DESC,d.id`,
-          [...excluded, q.kind ?? null, q.seasonId ?? null, q.categoryId ?? null],
+      AND (${readScope} OR $6::boolean)
+      AND ($7::text IS NULL OR d.kind=$7) AND ($8::text IS NULL OR r.payload->>'seasonId'=$8)
+      AND ($9::text IS NULL OR r.payload->>'categoryId'=$9) ORDER BY d.updated_at DESC,d.id`,
+          [
+            ...scopeParams(a, may(a, 'publisher') || may(a, 'archivist')),
+            may(a, 'admin'),
+            q.kind ?? null,
+            q.seasonId ?? null,
+            q.categoryId ?? null,
+          ],
         );
         const rows = docs.filter(
           (d) =>
-            (may(a, 'admin') ||
-              (d.kind === 'profile' ? may(a, 'publisher') || may(a, 'archivist') : may(a, 'editor'))) &&
             (!q.q || `${d.title} ${d.path || ''}`.toLowerCase().includes(q.q.toLowerCase())) &&
             (!q.state || q.state === stateOf(d) || q.state === d.review),
         );
         return paginate(
           rows.map((d) =>
-            (d.kind === 'profile' ? may(a, 'publisher') || may(a, 'archivist') : may(a, 'editor'))
+            readable(a, d)
               ? present(d)
               : { id: d.id, kind: d.kind, path: d.path, state: stateOf(d), version: d.version },
           ),
@@ -129,15 +143,15 @@ export function editorRoutes(api: Api, ctx: Context) {
   api.post(
     '/editor/documents',
     { schema: { ...edit, summary: '创建独立草稿；公开成员简介从档案创建', body: draft } },
-    (req) => access(ctx, req, ['editor'], (tx, a) => create(tx, ctx, a, req.body)),
+    (req) => access(ctx, req, ['editor', 'contributor'], (tx, a) => create(tx, ctx, a, req.body)),
   );
   api.get(
     '/editor/documents/:id',
     { schema: { ...edit, summary: '读取工作稿与线上修订指针', params: idParam } },
     (req) =>
-      access(ctx, req, ['editor', 'archivist'], async (tx, a) => {
+      access(ctx, req, ['editor', 'archivist', 'contributor'], async (tx, a) => {
         const d = await visibleDocument(tx, req.params.id);
-        canRead(a, d.kind);
+        canRead(a, d);
         return {
           ...present(d),
           data: await latest(tx, d),
@@ -162,7 +176,7 @@ export function editorRoutes(api: Api, ctx: Context) {
       },
     },
     (req) =>
-      access(ctx, req, ['editor', 'archivist'], async (tx, a) => {
+      access(ctx, req, ['editor', 'archivist', 'contributor'], async (tx, a) => {
         const d = await visibleDocument(tx, req.params.id);
         return save(tx, ctx, a, d, req.body.data, req.body.expectedVersion);
       }),
@@ -203,7 +217,7 @@ export function editorRoutes(api: Api, ctx: Context) {
       },
     },
     (req) =>
-      access(ctx, req, ['editor'], async (tx, a) => {
+      access(ctx, req, ['editor', 'contributor'], async (tx, a) => {
         const page = found((await catalog(tx, ctx)).entries.get(req.params.id));
         requireThat(acceptsPosts(page.data), 422, 'NO_POSTS_SLOT', '目标页面没有接收文章的列表');
         return create(
@@ -218,8 +232,8 @@ export function editorRoutes(api: Api, ctx: Context) {
     '/editor/documents/:id/history',
     { schema: { ...edit, summary: '版本时间线', params: idParam, querystring: z.strictObject(pagination) } },
     (req) =>
-      access(ctx, req, ['editor', 'archivist'], async (tx, a) => {
-        canRead(a, (await visibleDocument(tx, req.params.id)).kind);
+      access(ctx, req, ['editor', 'archivist', 'contributor'], async (tx, a) => {
+        canRead(a, await visibleDocument(tx, req.params.id));
         const { page, limit } = req.query;
         return {
           page,
@@ -242,8 +256,8 @@ export function editorRoutes(api: Api, ctx: Context) {
       },
     },
     (req) =>
-      access(ctx, req, ['editor', 'archivist'], async (tx, a) => {
-        canRead(a, (await visibleDocument(tx, req.params.id)).kind);
+      access(ctx, req, ['editor', 'archivist', 'contributor'], async (tx, a) => {
+        canRead(a, await visibleDocument(tx, req.params.id));
         return revision(tx, req.params.id, req.params.rev);
       }),
   );
@@ -261,10 +275,9 @@ export function editorRoutes(api: Api, ctx: Context) {
       },
     },
     (req) =>
-      access(ctx, req, ['editor', 'archivist'], async (tx, a) => {
+      access(ctx, req, ['editor', 'archivist', 'contributor'], async (tx, a) => {
         const d = await visibleDocument(tx, req.params.id);
-        canRead(a, d.kind);
-        return preparePreview(tx, ctx, d, req.query.revision, req.query.asCurrent === 'true');
+        return preparePreview(tx, ctx, a, d, req.query.revision, req.query.asCurrent === 'true');
       }),
   );
   api.post(
@@ -279,10 +292,20 @@ export function editorRoutes(api: Api, ctx: Context) {
       },
     },
     (req) =>
-      access(ctx, req, ['editor', 'admin', 'archivist'], async (tx, a) => {
+      access(ctx, req, ['editor', 'admin', 'archivist', 'contributor'], async (tx, a) => {
         const { id } = req.params,
           body = req.body,
           key = req.headers['idempotency-key'];
+        let scopedDoc: Document | undefined;
+        // A cached command result is not an authorization grant after a role change.
+        if (scopedContributor(a)) {
+          if (body.action === 'lock' || body.action === 'unlock') permit(a, 'admin');
+          else if (body.action === 'submit' || body.action === 'discard') {
+            scopedDoc = await visibleDocument(tx, id);
+            canEdit(a, scopedDoc.kind, scopedDoc);
+            if (body.action === 'discard' && scopedDoc.kind === 'post') permit(a, 'editor');
+          } else permit(a, 'publisher');
+        }
         const fingerprint = digest(JSON.stringify([id, body]));
         if (key !== undefined) {
           requireThat(
@@ -302,9 +325,10 @@ export function editorRoutes(api: Api, ctx: Context) {
         }
         // Emergency removal must remain possible even while a module is switched off.
         const d =
-          body.action === 'lock' || body.action === 'withdraw'
+          scopedDoc ??
+          (body.action === 'lock' || body.action === 'withdraw'
             ? await document(tx, id)
-            : await visibleDocument(tx, id);
+            : await visibleDocument(tx, id));
         expectVersion(d.version, body.expectedVersion);
         switch (body.action) {
           case 'publish':
@@ -317,7 +341,6 @@ export function editorRoutes(api: Api, ctx: Context) {
           case 'restore': {
             permit(a, 'publisher');
             const data = await revision(tx, id, body.revision);
-            canEdit(a, data);
             await save(tx, ctx, a, d, data, body.expectedVersion, body.revision);
             break;
           }

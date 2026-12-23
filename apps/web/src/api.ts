@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useState } from 'react';
+import type { ProjectedRichText } from './rich-text';
+import type { ChannelView } from './reusable';
 export type Reference = { id: string; title: string; path: string };
 export type Link = { label: string; href?: string; closedText?: string };
 export type Menu = { label: string; target: Link | null; children: Link[] };
@@ -12,7 +14,14 @@ export type Media = {
   focus?: { x: number; y: number };
 };
 export type Site = {
-  site: { teamNumber?: string; logo?: Media; contact?: string; title: string; summary: string } | null;
+  site: {
+    teamNumber?: string;
+    logo?: Media;
+    contact?: string;
+    title: string;
+    summary: string;
+    channels?: ChannelView[];
+  } | null;
   navigation: { header: Menu[]; footer: Menu[] };
   features: Record<string, boolean>;
   categories: Reference[];
@@ -63,11 +72,13 @@ export type Block = {
   type: string;
   heading?: string;
   body?: string;
+  content?: ProjectedRichText;
   style?: string;
   buttons?: Link[];
   links?: Link[];
   action?: Link;
   items?: Content[];
+  channels?: ChannelView[];
   image?: Media;
   images?: Media[];
   side?: string;
@@ -163,6 +174,7 @@ export const labels: Record<string, string> = {
   seasons: '赛季档案',
   resources: '资料分享',
   search: '站内搜索',
+  'rich-text': '富文本',
   page: '页面',
   post: '文章',
   season: '赛季',

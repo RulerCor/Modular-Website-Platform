@@ -1,0 +1,46 @@
+.reusable-fields {
+  min-width: 0;
+  border: 1px solid var(--line, #d6dbe3);
+  padding: 0.75rem;
+}
+.reusable-fields legend {
+  padding-inline: 0.5rem;
+  font-weight: 700;
+}
+.reusable-order ol {
+  padding-inline-start: 1.6rem;
+  margin-block: 0;
+}
+.reusable-order li {
+  padding-block: 0.25rem;
+}
+.reusable-channels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+.reusable-channels li {
+  display: grid;
+  gap: 0.35rem;
+  align-content: start;
+  min-width: 0;
+  max-width: 25ch;
+  overflow-wrap: anywhere;
+}
+.reusable-channels img {
+  object-fit: contain;
+  max-width: 100%;
+  background: #fff;
+  padding: 0.4rem;
+}
+.reusable-collection {
+  padding-inline-start: 1.7rem;
+  display: grid;
+  gap: 0.65rem;
+}
+.reusable-collection li p {
+  margin: 0.3rem 0 0;
+}
